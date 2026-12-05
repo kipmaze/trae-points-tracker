@@ -1,0 +1,15 @@
+# 个人数据与生成物（不提交）
+data.json
+index.html
+logs/
+*.log
+
+# 打包产物
+*.vsix
+*.zip
+
+# 编辑器与系统
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini

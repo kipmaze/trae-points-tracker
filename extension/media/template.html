@@ -1,0 +1,543 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Points Tracker · Trae 积分看板</title>
+<style>
+  :root{
+    --bg:#0d1117;
+    --panel:#161b22;
+    --panel2:#1c2129;
+    --border:#30363d;
+    --text:#e6edf3;
+    --muted:#8b949e;
+    --accent:#58a6ff;
+    --danger:#f85149;
+    --warn:#d29922;
+    --l0:#151a21;
+    --l1:#0d3557;
+    --l2:#155a8f;
+    --l3:#2478bd;
+    --l4:#4aa9e8;
+    --cell:14px;
+    --gap:3px;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;padding:0}
+  body{
+    background:var(--bg);
+    color:var(--text);
+    font-family:"Segoe UI","Microsoft YaHei",-apple-system,BlinkMacSystemFont,"Helvetica Neue",Arial,sans-serif;
+    font-size:14px;
+    line-height:1.5;
+    -webkit-font-smoothing:antialiased;
+  }
+  .wrap{max-width:1080px;margin:0 auto;padding:36px 24px 64px}
+  .head{margin-bottom:22px}
+  .brand{display:flex;align-items:center;gap:10px}
+  .brand .mark{
+    width:26px;height:26px;border-radius:7px;
+    background:linear-gradient(135deg,#1f6feb,#58a6ff 60%,#a5d6ff);
+    box-shadow:0 0 18px rgba(88,166,255,.35);
+  }
+  .brand h1{font-size:20px;margin:0;font-weight:600;letter-spacing:.2px}
+  .sub{margin:8px 0 0;color:var(--muted);font-size:13px}
+  .sub b{color:var(--text);font-weight:500}
+
+  .banner{
+    margin:0 0 18px;padding:12px 14px;border-radius:8px;
+    background:rgba(248,81,73,.10);border:1px solid rgba(248,81,73,.45);
+    color:#ffb3ae;font-size:13px;display:flex;gap:8px;align-items:flex-start;
+  }
+  .banner .ico{flex:0 0 auto;margin-top:1px}
+  .banner[hidden]{display:none}
+
+  .cards{display:grid;grid-template-columns:repeat(5,1fr);gap:12px;margin-bottom:18px}
+  .card{
+    background:var(--panel);border:1px solid var(--border);border-radius:10px;
+    padding:14px 16px;min-height:86px;display:flex;flex-direction:column;justify-content:space-between;
+  }
+  .card .k{color:var(--muted);font-size:12px}
+  .card .v{font-size:22px;font-weight:600;letter-spacing:.2px;margin-top:6px;font-variant-numeric:tabular-nums}
+  .card .v small{font-size:13px;color:var(--muted);font-weight:400;margin-left:4px}
+  .card .sub2{font-size:12px;color:var(--muted);margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+
+  .panel{
+    background:var(--panel);border:1px solid var(--border);border-radius:10px;
+    padding:18px 20px 20px;margin-bottom:18px;
+  }
+  .panel-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:16px;flex-wrap:wrap}
+  .panel-head h2{font-size:14px;margin:0;font-weight:600}
+  .panel-head .hint{font-size:12px;color:var(--muted)}
+
+  .legend{display:flex;align-items:center;gap:5px;font-size:12px;color:var(--muted)}
+  .legend .sw{width:11px;height:11px;border-radius:2px;display:inline-block}
+  .sw.l0{background:var(--l0)}
+  .sw.l1{background:var(--l1)}
+  .sw.l2{background:var(--l2)}
+  .sw.l3{background:var(--l3)}
+  .sw.l4{background:var(--l4)}
+
+  .hm-months{position:relative;height:18px;margin-left:30px}
+  .hm-months span{position:absolute;top:0;font-size:11px;color:var(--muted);white-space:nowrap}
+  .hm-body{display:flex;gap:8px;align-items:flex-start;overflow-x:auto;padding-bottom:6px}
+  .hm-wd{display:grid;grid-template-rows:repeat(7,var(--cell));row-gap:var(--gap);width:22px;flex:0 0 22px;
+    font-size:11px;color:var(--muted);text-align:right}
+  .hm-wd span{line-height:var(--cell);height:var(--cell)}
+  .hm-grid{
+    display:grid;grid-auto-flow:column;
+    grid-template-rows:repeat(7,var(--cell));
+    grid-auto-columns:var(--cell);
+    gap:var(--gap);
+  }
+  .cell{width:var(--cell);height:var(--cell);border-radius:2px;background:var(--l0);transition:filter .12s}
+  .cell.out{background:transparent}
+  .cell[data-level="1"]{background:var(--l1)}
+  .cell[data-level="2"]{background:var(--l2)}
+  .cell[data-level="3"]{background:var(--l3)}
+  .cell[data-level="4"]{background:var(--l4)}
+  .cell:not(.out){cursor:pointer}
+  .cell:not(.out):hover{filter:brightness(1.35);outline:1px solid rgba(230,237,243,.45)}
+  .cell.today{box-shadow:0 0 0 1px rgba(88,166,255,.9)}
+  .hm-foot{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-top:10px;font-size:12px;color:var(--muted)}
+
+  .table-scroll{overflow-x:auto}
+  .tbl{width:100%;border-collapse:collapse;font-size:13px;min-width:430px}
+  .tbl th{
+    text-align:left;color:var(--muted);font-weight:500;font-size:12px;
+    padding:0 10px 10px;border-bottom:1px solid var(--border);white-space:nowrap;
+  }
+  .tbl td{padding:11px 10px;border-bottom:1px solid rgba(48,54,61,.6);vertical-align:middle}
+  .tbl tr:last-child td{border-bottom:none}
+  .tbl td.num,.tbl th.num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+  .tbl .mname{font-weight:500}
+  .bar-wrap{display:flex;align-items:center;gap:8px;min-width:150px}
+  .bar{height:6px;border-radius:3px;background:linear-gradient(90deg,#1f6feb,#58a6ff);min-width:2px}
+  .bar-wrap .pct{font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
+  .empty{padding:18px 0;color:var(--muted);font-size:13px}
+
+  footer{margin-top:26px;color:var(--muted);font-size:12px;line-height:1.9}
+  footer code{background:rgba(110,118,129,.18);padding:1px 5px;border-radius:4px;font-size:11px}
+
+  .tooltip{
+    position:fixed;z-index:60;pointer-events:none;
+    background:#0b0f14;border:1px solid var(--border);border-radius:7px;
+    padding:8px 10px;font-size:12px;color:var(--text);
+    box-shadow:0 8px 24px rgba(0,0,0,.55);min-width:150px;
+  }
+  .tooltip .tdate{font-weight:600;margin-bottom:4px}
+  .tooltip .trow{display:flex;justify-content:space-between;gap:14px;color:var(--muted)}
+  .tooltip .trow b{color:var(--text);font-weight:500;font-variant-numeric:tabular-nums}
+
+  .modal{position:fixed;inset:0;z-index:70;display:flex;align-items:center;justify-content:center;padding:20px}
+  .modal[hidden]{display:none}
+  .modal .backdrop{position:absolute;inset:0;background:rgba(1,4,9,.72);backdrop-filter:blur(2px)}
+  .modal .dialog{
+    position:relative;width:min(560px,100%);max-height:82vh;overflow:auto;
+    background:var(--panel);border:1px solid var(--border);border-radius:12px;
+    padding:20px 22px;box-shadow:0 24px 64px rgba(0,0,0,.6);
+  }
+  .modal .dhead{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;margin-bottom:16px}
+  .modal .dhead h3{margin:0;font-size:16px}
+  .modal .dhead .dsub{color:var(--muted);font-size:12px;margin-top:3px}
+  .modal .close{
+    border:1px solid var(--border);background:var(--panel2);color:var(--muted);
+    width:28px;height:28px;border-radius:7px;cursor:pointer;font-size:15px;line-height:1;
+  }
+  .modal .close:hover{color:var(--text);border-color:#8b949e}
+  .mstats{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-bottom:16px}
+  .mstat{background:var(--panel2);border:1px solid var(--border);border-radius:8px;padding:10px 12px}
+  .mstat .k{font-size:11px;color:var(--muted)}
+  .mstat .v{font-size:17px;font-weight:600;margin-top:3px;font-variant-numeric:tabular-nums}
+  .modal h4{font-size:12px;color:var(--muted);font-weight:500;margin:0 0 8px}
+
+  @media (max-width:820px){
+    .cards{grid-template-columns:repeat(2,1fr)}
+    .card:last-child{grid-column:span 2}
+  }
+  @media (max-width:520px){
+    .wrap{padding:24px 14px 48px}
+    .cards{grid-template-columns:1fr 1fr;gap:10px}
+    .card .v{font-size:18px}
+    .panel{padding:14px 14px 16px}
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="head">
+    <div class="brand"><div class="mark"></div><h1>Points Tracker</h1></div>
+    <p class="sub">Trae 积分消耗记录 · <b id="rangeText">—</b> · 数据更新于 <b id="updatedText">—</b></p>
+  </header>
+
+  <div id="errBanner" class="banner" hidden>
+    <span class="ico">⚠</span>
+    <span id="errText"></span>
+  </div>
+
+  <section class="cards" id="cards"></section>
+
+  <section class="panel">
+    <div class="panel-head">
+      <h2>每日积分消耗</h2>
+      <div class="legend">
+        <span>少</span>
+        <i class="sw l0"></i><i class="sw l1"></i><i class="sw l2"></i><i class="sw l3"></i><i class="sw l4"></i>
+        <span>多</span>
+      </div>
+    </div>
+    <div class="hm-months" id="hmMonths"></div>
+    <div class="hm-body" id="hmBody">
+      <div class="hm-wd" id="hmWd"><span></span><span>一</span><span></span><span>三</span><span></span><span>五</span><span></span></div>
+      <div class="hm-grid" id="hmGrid"></div>
+    </div>
+    <div class="hm-foot">
+      <span id="hmFoot">—</span>
+      <span>点击任意方块查看当天明细</span>
+    </div>
+  </section>
+
+  <section class="panel">
+    <div class="panel-head">
+      <h2>模型积分汇总</h2>
+      <span class="hint">全量历史 · 按积分排序</span>
+    </div>
+    <div class="table-scroll">
+      <table class="tbl">
+        <thead>
+          <tr>
+            <th>模型</th>
+            <th class="num">积分</th>
+            <th>占比</th>
+            <th class="num">金额</th>
+            <th class="num">会话数</th>
+          </tr>
+        </thead>
+        <tbody id="modelRows"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <footer>
+    数据来源：Trae 官方用量接口（仅读取本机登录态，不上传任何数据）。1 积分 = ¥0.025。<br>
+    计划任务每日 <code>00:05</code> 汇总前一天数据；开机后 2 分钟自动补跑，避免漏记。<br>
+    在 Trae 中点击看板标题栏的刷新按钮即可立即更新；原始数据保存在 <code>data.json</code>。
+  </footer>
+</div>
+
+<div id="tooltip" class="tooltip" hidden></div>
+<div id="modal" class="modal" hidden>
+  <div class="backdrop" data-close="1"></div>
+  <div class="dialog" role="dialog" aria-modal="true">
+    <div class="dhead">
+      <div>
+        <h3 id="mTitle">—</h3>
+        <div class="dsub" id="mSub">—</div>
+      </div>
+      <button class="close" id="mClose" aria-label="关闭">✕</button>
+    </div>
+    <div class="mstats" id="mStats"></div>
+    <h4>当日模型明细</h4>
+    <div class="table-scroll">
+      <table class="tbl">
+        <thead>
+          <tr>
+            <th>模型</th>
+            <th class="num">积分</th>
+            <th class="num">金额</th>
+            <th class="num">会话数</th>
+          </tr>
+        </thead>
+        <tbody id="mModelRows"></tbody>
+      </table>
+    </div>
+    <div id="mEmpty" class="empty" hidden>当天没有使用记录。</div>
+  </div>
+</div>
+
+<script>
+(function(){
+  var DATA = /*__DATA__*/;
+  var meta = DATA.meta || {};
+  var days = DATA.days || {};
+
+  var WEEKDAYS = ['周日','周一','周二','周三','周四','周五','周六'];
+  var rangeStart = meta.range_start || Object.keys(days).sort()[0] || iso(new Date());
+  var rangeEnd = meta.range_end || iso(new Date());
+
+  function $(sel, root){ return (root || document).querySelector(sel); }
+  function pad2(n){ return n < 10 ? '0' + n : '' + n; }
+  function fmtNum(n, d){
+    n = Number(n || 0);
+    if (d === undefined) d = 2;
+    return n.toLocaleString('zh-CN', {minimumFractionDigits: d, maximumFractionDigits: d});
+  }
+  function money(n){ return '¥' + fmtNum(n, 2); }
+  function parseDate(s){
+    var p = s.split('-');
+    return new Date(Date.UTC(+p[0], +p[1] - 1, +p[2]));
+  }
+  function iso(dt){
+    return dt.getUTCFullYear() + '-' + pad2(dt.getUTCMonth() + 1) + '-' + pad2(dt.getUTCDate());
+  }
+  function addDays(dt, n){
+    var x = new Date(dt.getTime());
+    x.setUTCDate(x.getUTCDate() + n);
+    return x;
+  }
+  function dayStats(d){
+    var v = days[d];
+    return {
+      credits: v ? Number(v.credits || 0) : 0,
+      cost: v ? Number(v.cost || 0) : 0,
+      sessions: v ? Number(v.sessions || 0) : 0,
+      models: (v && v.models) || {}
+    };
+  }
+
+  /* ---------- 顶部总览 ---------- */
+  function renderCards(){
+    var maxDay = meta.max_day || null;
+    var items = [
+      {k: '总积分', v: fmtNum(meta.total_credits, 2), cls: ''},
+      {k: '总消耗', v: money(meta.total_cost), cls: ''},
+      {k: '总会话数', v: fmtNum(meta.total_sessions, 0), cls: ''},
+      {k: '有记录天数', v: fmtNum(meta.active_days, 0) + ' 天', cls: ''},
+      {k: '单日最高', v: maxDay ? fmtNum(maxDay.credits, 2) : '—',
+       sub: maxDay ? (maxDay.date + ' · ' + money(maxDay.cost)) : '暂无数据', cls: ''}
+    ];
+    var html = '';
+    items.forEach(function(it){
+      html += '<div class="card"><span class="k">' + it.k + '</span>' +
+              '<span class="v">' + it.v + '</span>' +
+              (it.sub ? '<span class="sub2" title="' + it.sub + '">' + it.sub + '</span>' : '') +
+              '</div>';
+    });
+    $('#cards').innerHTML = html;
+  }
+
+  /* ---------- 热力图 ---------- */
+  var levelCache = {t1: 0, t2: 0, t3: 0};
+  function computeLevels(){
+    var vals = [];
+    Object.keys(days).forEach(function(d){
+      var v = Number(days[d].credits || 0);
+      if (v > 0 && d >= rangeStart && d <= rangeEnd) vals.push(v);
+    });
+    vals.sort(function(a, b){ return a - b; });
+    function quantile(p){
+      if (!vals.length) return 0;
+      var i = (vals.length - 1) * p;
+      var lo = Math.floor(i), hi = Math.ceil(i);
+      return vals[lo] + (vals[hi] - vals[lo]) * (i - lo);
+    }
+    levelCache = {t1: quantile(0.25), t2: quantile(0.5), t3: quantile(0.75)};
+  }
+  function levelOf(v){
+    if (!v) return 0;
+    if (v <= levelCache.t1) return 1;
+    if (v <= levelCache.t2) return 2;
+    if (v <= levelCache.t3) return 3;
+    return 4;
+  }
+
+  function renderHeatmap(){
+    var startDt = parseDate(rangeStart);
+    var endDt = parseDate(rangeEnd);
+    var startDow = startDt.getUTCDay();
+    var gridStart = addDays(startDt, -startDow);
+    var totalDays = Math.round((endDt - startDt) / 86400000) + 1;
+    var weeks = Math.ceil((startDow + totalDays) / 7);
+
+    var body = $('#hmBody');
+    var avail = body.clientWidth - 22 - 8 - 4;
+    var cell = Math.max(11, Math.min(22, Math.floor(avail / weeks) - 3));
+    var gap = 3;
+    var grid = $('#hmGrid');
+    grid.style.setProperty('--cell', cell + 'px');
+    grid.style.setProperty('--gap', gap + 'px');
+    $('#hmWd').style.setProperty('--cell', cell + 'px');
+    $('#hmWd').style.setProperty('--gap', gap + 'px');
+
+    var frag = document.createDocumentFragment();
+    var labels = [];
+    var lastMonth = -1;
+    for (var w = 0; w < weeks; w++){
+      var colFirst = addDays(gridStart, w * 7);
+      var m = colFirst.getUTCMonth();
+      if (m !== lastMonth){
+        labels.push({w: w, text: (colFirst.getUTCFullYear() !== startDt.getUTCFullYear() ? colFirst.getUTCFullYear() + '年' : '') + (m + 1) + '月'});
+        lastMonth = m;
+      }
+      for (var r = 0; r < 7; r++){
+        var dt = addDays(gridStart, w * 7 + r);
+        var d = iso(dt);
+        var el = document.createElement('div');
+        el.className = 'cell';
+        if (d < rangeStart || d > rangeEnd){
+          el.className += ' out';
+        } else {
+          var st = dayStats(d);
+          el.setAttribute('data-date', d);
+          el.setAttribute('data-level', levelOf(st.credits));
+          el.setAttribute('aria-label', d + ' ' + fmtNum(st.credits, 2) + ' 积分');
+          if (d === rangeEnd) el.className += ' today';
+        }
+        frag.appendChild(el);
+      }
+    }
+    grid.innerHTML = '';
+    grid.appendChild(frag);
+
+    var months = $('#hmMonths');
+    months.innerHTML = '';
+    labels.forEach(function(l){
+      var s = document.createElement('span');
+      s.textContent = l.text;
+      s.style.left = (l.w * (cell + gap)) + 'px';
+      months.appendChild(s);
+    });
+
+    var total = Object.keys(days).length;
+    $('#hmFoot').textContent = '共 ' + weeks + ' 周 · ' + fmtNum(total, 0) + ' 天有使用记录 · 颜色深浅相对个人使用量';
+  }
+
+  /* ---------- Tooltip ---------- */
+  var tip = $('#tooltip');
+  function showTip(e, d){
+    var st = dayStats(d);
+    tip.innerHTML = '<div class="tdate">' + d + ' ' + WEEKDAYS[parseDate(d).getUTCDay()] + '</div>' +
+      '<div class="trow"><span>积分</span><b>' + fmtNum(st.credits, 2) + '</b></div>' +
+      '<div class="trow"><span>金额</span><b>' + money(st.cost) + '</b></div>' +
+      '<div class="trow"><span>会话数</span><b>' + fmtNum(st.sessions, 0) + '</b></div>';
+    tip.hidden = false;
+    moveTip(e);
+  }
+  function moveTip(e){
+    var pad = 14;
+    var rect = tip.getBoundingClientRect();
+    var x = e.clientX + pad;
+    var y = e.clientY + pad;
+    if (x + rect.width > window.innerWidth - 8) x = e.clientX - rect.width - pad;
+    if (y + rect.height > window.innerHeight - 8) y = e.clientY - rect.height - pad;
+    tip.style.left = Math.max(8, x) + 'px';
+    tip.style.top = Math.max(8, y) + 'px';
+  }
+  function hideTip(){
+    tip.hidden = true;
+  }
+
+  /* ---------- 弹窗 ---------- */
+  var modal = $('#modal');
+  function openModal(d){
+    var st = dayStats(d);
+    $('#mTitle').textContent = d + ' ' + WEEKDAYS[parseDate(d).getUTCDay()];
+    $('#mSub').textContent = st.credits > 0 ? '当天使用记录' : '当天无使用记录';
+    $('#mStats').innerHTML =
+      '<div class="mstat"><div class="k">积分</div><div class="v">' + fmtNum(st.credits, 2) + '</div></div>' +
+      '<div class="mstat"><div class="k">金额</div><div class="v">' + money(st.cost) + '</div></div>' +
+      '<div class="mstat"><div class="k">会话数</div><div class="v">' + fmtNum(st.sessions, 0) + '</div></div>';
+
+    var names = Object.keys(st.models).sort(function(a, b){
+      return Number(st.models[b].credits || 0) - Number(st.models[a].credits || 0);
+    });
+    var rows = '';
+    names.forEach(function(n){
+      var m = st.models[n];
+      rows += '<tr><td class="mname">' + escapeHtml(n) + '</td>' +
+        '<td class="num">' + fmtNum(m.credits, 2) + '</td>' +
+        '<td class="num">' + money(m.cost) + '</td>' +
+        '<td class="num">' + fmtNum(m.sessions, 0) + '</td></tr>';
+    });
+    $('#mModelRows').innerHTML = rows;
+    $('#mEmpty').hidden = names.length > 0;
+    var tbl = $('#mModelRows').closest('table');
+    tbl.style.display = names.length ? '' : 'none';
+    modal.hidden = false;
+  }
+  function closeModal(){ modal.hidden = true; }
+  $('#mClose').addEventListener('click', closeModal);
+  modal.addEventListener('click', function(e){
+    if (e.target.getAttribute('data-close') === '1') closeModal();
+  });
+  document.addEventListener('keydown', function(e){
+    if (e.key === 'Escape'){ closeModal(); hideTip(); }
+  });
+
+  /* ---------- 模型汇总 ---------- */
+  function renderModels(){
+    var models = meta.models || {};
+    var names = Object.keys(models).sort(function(a, b){
+      return Number(models[b].credits || 0) - Number(models[a].credits || 0);
+    });
+    if (!names.length){
+      $('#modelRows').innerHTML = '<tr><td colspan="5" class="empty">暂无数据</td></tr>';
+      return;
+    }
+    var max = Number(models[names[0]].credits || 0) || 1;
+    var total = Number(meta.total_credits || 0) || 1;
+    var html = '';
+    names.forEach(function(n){
+      var m = models[n];
+      var c = Number(m.credits || 0);
+      var pct = total ? (c / total * 100) : 0;
+      html += '<tr>' +
+        '<td class="mname">' + escapeHtml(n) + '</td>' +
+        '<td class="num">' + fmtNum(c, 2) + '</td>' +
+        '<td><div class="bar-wrap"><div class="bar" style="width:' + Math.max(2, c / max * 100).toFixed(1) + '%"></div>' +
+        '<span class="pct">' + pct.toFixed(1) + '%</span></div></td>' +
+        '<td class="num">' + money(m.cost) + '</td>' +
+        '<td class="num">' + fmtNum(m.sessions, 0) + '</td>' +
+        '</tr>';
+    });
+    $('#modelRows').innerHTML = html;
+  }
+
+  function escapeHtml(s){
+    return String(s).replace(/[&<>"']/g, function(c){
+      return {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c];
+    });
+  }
+
+  /* ---------- 事件 ---------- */
+  var grid = $('#hmGrid');
+  grid.addEventListener('mouseover', function(e){
+    var t = e.target;
+    if (t && t.getAttribute && t.getAttribute('data-date')) showTip(e, t.getAttribute('data-date'));
+  });
+  grid.addEventListener('mousemove', function(e){
+    if (!tip.hidden) moveTip(e);
+  });
+  grid.addEventListener('mouseout', function(e){
+    var t = e.target;
+    if (t && t.getAttribute && t.getAttribute('data-date')) hideTip();
+  });
+  grid.addEventListener('click', function(e){
+    var t = e.target;
+    if (t && t.getAttribute && t.getAttribute('data-date')) openModal(t.getAttribute('data-date'));
+  });
+
+  var resizeTimer = null;
+  window.addEventListener('resize', function(){
+    if (resizeTimer) clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(renderHeatmap, 120);
+  });
+
+  /* ---------- 初始化 ---------- */
+  $('#rangeText').textContent = rangeStart + ' ~ ' + rangeEnd;
+  $('#updatedText').textContent = meta.generated_at || '—';
+  if (meta.last_error){
+    var b = $('#errBanner');
+    b.hidden = false;
+    $('#errText').textContent = '最近一次采集失败：' + meta.last_error +
+      (meta.last_attempt ? '（' + meta.last_attempt + '）' : '') + '。当前展示的是上一次成功采集的数据。';
+  }
+  renderCards();
+  computeLevels();
+  renderHeatmap();
+  renderModels();
+})();
+</script>
+</body>
+</html>

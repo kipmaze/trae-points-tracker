@@ -1,0 +1,489 @@
+﻿[CmdletBinding()]
+param(
+    [switch]$FullRebuild,
+    [switch]$Scheduled
+)
+
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+
+$script:Root = $PSScriptRoot
+$script:DataPath = Join-Path $script:Root 'data.json'
+$script:HtmlPath = Join-Path $script:Root 'index.html'
+$script:TplPath = Join-Path $script:Root 'extension\media\template.html'
+$script:LogDir = Join-Path $script:Root 'logs'
+$script:LogPath = Join-Path $script:LogDir 'run.log'
+$script:ApiUrl = 'https://api.trae.cn/trae/api/v1/pay/query_user_usage_group_by_session'
+$script:FirstUseDate = '2026-09-10'
+$script:CreditToCny = 0.025
+$script:Cst = [TimeSpan]::FromHours(8)
+$script:Inv = [System.Globalization.CultureInfo]::InvariantCulture
+$script:Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+
+# Trae 登录态解密的固定密钥表（与客户端一致）
+$script:Nme = [byte[]](82,9,106,213,48,54,165,56,191,64,163,158,129,243,215,251,124,227,57,130,155,47,255,135,52,142,67,68,196,222,233,203,84,123,148,50,166,194,35,61,238,76,149,11,66,250,195,78,8,46,161,102,40,217,36,178,118,91,162,73,109,139,209,37)
+$script:Lme = [byte[]](31,221,168,51,136,7,199,49,177,18,16,89,39,128,236,95,96,81,127,169,25,181,74,13,45,229,122,159,147,201,156,239,160,224,59,77,174,42,245,176,200,235,187,60,131,83,153,97,23,43,4,126,186,119,214,38,225,105,20,99,85,33,12,125)
+
+try {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+} catch { }
+
+function Write-Log {
+    param([string]$Message, [string]$Level = 'INFO')
+    $line = '[{0}] [{1}] {2}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $Level, $Message
+    try {
+        Add-Content -LiteralPath $script:LogPath -Value $line -Encoding UTF8
+    } catch { }
+    if (-not $Scheduled) { Write-Host $line }
+}
+
+function Get-Sha512 {
+    param([byte[]]$Data)
+    $sha = [System.Security.Cryptography.SHA512]::Create()
+    try { return $sha.ComputeHash($Data) } finally { $sha.Dispose() }
+}
+
+function Compare-Bytes {
+    param([byte[]]$A, [byte[]]$B)
+    if ($A.Length -ne $B.Length) { return $false }
+    for ($i = 0; $i -lt $A.Length; $i++) {
+        if ($A[$i] -ne $B[$i]) { return $false }
+    }
+    return $true
+}
+
+function ConvertFrom-TraeBlob {
+    param([byte[]]$Blob)
+    $header = [byte[]](116,99,5,16,0,0)
+    if ($Blob.Length -lt 100) { throw '登录态数据长度异常' }
+    for ($i = 0; $i -lt 6; $i++) {
+        if ($Blob[$i] -ne $header[$i]) { throw '登录态格式已变化（header 不匹配），请更新脚本' }
+    }
+    $r = New-Object byte[] 32
+    [Array]::Copy($Blob, 6, $r, 0, 32)
+    $a = New-Object byte[] 64
+    for ($i = 0; $i -lt 64; $i++) { $a[$i] = $script:Nme[$i] -bxor $script:Lme[$i] }
+    $n = New-Object byte[] 128
+    [Array]::Copy((Get-Sha512 $r), 0, $n, 0, 64)
+    [Array]::Copy($a, 0, $n, 64, 64)
+    $buf = New-Object byte[] 128
+    [Array]::Copy((Get-Sha512 $n), 0, $buf, 0, 64)
+    [Array]::Copy($n, 64, $buf, 64, 64)
+    $key = New-Object byte[] 16
+    $iv = New-Object byte[] 16
+    [Array]::Copy($buf, 0, $key, 0, 16)
+    [Array]::Copy($buf, 16, $iv, 0, 16)
+
+    $ctLen = $Blob.Length - 38
+    $ct = New-Object byte[] $ctLen
+    [Array]::Copy($Blob, 38, $ct, 0, $ctLen)
+
+    $aes = [System.Security.Cryptography.Aes]::Create()
+    try {
+        $aes.Mode = [System.Security.Cryptography.CipherMode]::CBC
+        $aes.Padding = [System.Security.Cryptography.PaddingMode]::None
+        $aes.Key = $key
+        $aes.IV = $iv
+        $dec = $aes.CreateDecryptor()
+        try {
+            $pt = $dec.TransformFinalBlock($ct, 0, $ct.Length)
+        } finally {
+            $dec.Dispose()
+        }
+    } finally {
+        $aes.Dispose()
+    }
+
+    $pad = [int]$pt[$pt.Length - 1]
+    if ($pad -lt 1 -or $pad -gt 16 -or $pad -gt $pt.Length) { throw '登录态解密填充异常' }
+    $bodyLen = $pt.Length - $pad
+    if ($bodyLen -lt 65) { throw '登录态解密长度异常' }
+    $body = New-Object byte[] $bodyLen
+    [Array]::Copy($pt, 0, $body, 0, $bodyLen)
+
+    $expect = New-Object byte[] 64
+    [Array]::Copy($body, 0, $expect, 0, 64)
+    $payload = New-Object byte[] ($bodyLen - 64)
+    [Array]::Copy($body, 64, $payload, 0, $payload.Length)
+    if (-not (Compare-Bytes $expect (Get-Sha512 $payload))) { throw '登录态校验失败（Trae 可能升级了加密格式）' }
+    return [System.Text.Encoding]::UTF8.GetString($payload)
+}
+
+function Get-TraeToken {
+    $path = Join-Path $env:APPDATA 'Trae CN\User\globalStorage\storage.json'
+    if (-not (Test-Path -LiteralPath $path)) { throw "未找到 Trae 登录态文件：$path" }
+    $raw = [System.IO.File]::ReadAllText($path, [System.Text.Encoding]::UTF8)
+    $obj = $raw | ConvertFrom-Json
+    $prop = $obj.PSObject.Properties['iCubeAuthInfo://icube.cloudide']
+    if ($null -eq $prop -or [string]::IsNullOrWhiteSpace([string]$prop.Value)) {
+        throw '登录态中缺少 iCubeAuthInfo://icube.cloudide，请先登录 Trae CN'
+    }
+    $blob = [Convert]::FromBase64String([string]$prop.Value)
+    $user = (ConvertFrom-TraeBlob $blob) | ConvertFrom-Json
+    $token = [string]$user.token
+    if ([string]::IsNullOrWhiteSpace($token)) { throw '登录态解密后未找到 token，请重新登录 Trae CN' }
+    return $token
+}
+
+function Invoke-TraeApi {
+    param([string]$Token, [hashtable]$Payload)
+    $json = $Payload | ConvertTo-Json -Compress
+    $body = [System.Text.Encoding]::UTF8.GetBytes($json)
+    $headers = @{
+        'Authorization' = 'Cloud-IDE-JWT ' + $Token
+        'X-User-Region' = 'CN'
+    }
+    return Invoke-RestMethod -Uri $script:ApiUrl -Method Post -Headers $headers -ContentType 'application/json; charset=utf-8' -Body $body -TimeoutSec 60
+}
+
+function Get-UsageRows {
+    param([string]$Token, [long]$StartTime, [long]$EndTime)
+    $all = New-Object System.Collections.ArrayList
+    $page = 1
+    while ($page -le 500) {
+        $payload = @{
+            start_time = $StartTime
+            end_time = $EndTime
+            page_size = 20
+            page_num = $page
+            usage_type = @(7)
+        }
+        $resp = $null
+        $lastErr = $null
+        for ($attempt = 1; $attempt -le 3; $attempt++) {
+            try {
+                $resp = Invoke-TraeApi -Token $Token -Payload $payload
+                $lastErr = $null
+                break
+            } catch {
+                $lastErr = $_
+                if ($attempt -lt 3) { Start-Sleep -Seconds 2 }
+            }
+        }
+        if ($null -ne $lastErr) { throw $lastErr }
+
+        $total = 0
+        if ($null -ne $resp.PSObject.Properties['total']) { $total = [int]$resp.total }
+        $chunk = @()
+        if ($null -ne $resp.PSObject.Properties['user_usage_group_by_sessions']) {
+            $chunk = @($resp.user_usage_group_by_sessions)
+        }
+        if ($chunk.Count -gt 0) { [void]$all.AddRange($chunk) }
+        Write-Log ('第 {0} 页：{1} 条，累计 {2}/{3}' -f $page, $chunk.Count, $all.Count, $total)
+        if ($chunk.Count -eq 0 -or $all.Count -ge $total) { break }
+        $page++
+    }
+    return $all
+}
+
+function ConvertTo-CstDate {
+    param([long]$Epoch)
+    return [DateTimeOffset]::FromUnixTimeSeconds($Epoch).ToOffset($script:Cst).ToString('yyyy-MM-dd')
+}
+
+function Get-ModelLabel {
+    param($Row)
+    $name = [string]$Row.model_name
+    if (-not [string]::IsNullOrWhiteSpace($name)) { return $name.Trim() }
+    $mode = [string]$Row.mode
+    if ($mode -eq 'Auto') { return 'Auto（自动选择）' }
+    return '未标注模型'
+}
+
+function Add-RowsToAgg {
+    param($Rows, [hashtable]$Agg)
+    foreach ($r in $Rows) {
+        if ($null -eq $r) { continue }
+        $t = 0L
+        try { $t = [long]$r.usage_time } catch { continue }
+        if ($t -le 0) { continue }
+        $date = ConvertTo-CstDate $t
+        $credits = 0.0
+        if ($null -ne $r.credits_float) { $credits = [double]$r.credits_float }
+        $cost = 0.0
+        if ($null -ne $r.cost_money_float) { $cost = [double]$r.cost_money_float }
+        $sid = [string]$r.session_id
+        $model = Get-ModelLabel $r
+
+        if (-not $Agg.ContainsKey($date)) {
+            $Agg[$date] = @{
+                credits = 0.0
+                cost = 0.0
+                sessions = New-Object 'System.Collections.Generic.HashSet[string]'
+                models = @{}
+            }
+        }
+        $d = $Agg[$date]
+        $d.credits += $credits
+        $d.cost += $cost
+        if ($sid) { [void]$d.sessions.Add($sid) }
+
+        if (-not $d.models.ContainsKey($model)) {
+            $d.models[$model] = @{
+                credits = 0.0
+                cost = 0.0
+                sessions = New-Object 'System.Collections.Generic.HashSet[string]'
+            }
+        }
+        $m = $d.models[$model]
+        $m.credits += $credits
+        $m.cost += $cost
+        if ($sid) { [void]$m.sessions.Add($sid) }
+    }
+}
+
+function Convert-AggToDays {
+    param([hashtable]$Agg)
+    $out = @{}
+    foreach ($date in $Agg.Keys) {
+        $d = $Agg[$date]
+        $models = @{}
+        foreach ($mn in $d.models.Keys) {
+            $m = $d.models[$mn]
+            $models[$mn] = @{
+                credits = [Math]::Round($m.credits, 4)
+                cost = [Math]::Round($m.cost, 4)
+                sessions = $m.sessions.Count
+            }
+        }
+        $out[$date] = @{
+            credits = [Math]::Round($d.credits, 4)
+            cost = [Math]::Round($d.cost, 4)
+            sessions = $d.sessions.Count
+            models = $models
+        }
+    }
+    return $out
+}
+
+function ConvertFrom-ExistingDays {
+    param($OldData)
+    $result = @{}
+    if ($null -eq $OldData) { return $result }
+    if ($null -eq $OldData.PSObject.Properties['days']) { return $result }
+    foreach ($p in $OldData.days.PSObject.Properties) {
+        $v = $p.Value
+        $models = @{}
+        if ($null -ne $v.PSObject.Properties['models']) {
+            foreach ($mp in $v.models.PSObject.Properties) {
+                $models[$mp.Name] = @{
+                    credits = [Math]::Round([double]$mp.Value.credits, 4)
+                    cost = [Math]::Round([double]$mp.Value.cost, 4)
+                    sessions = [int]$mp.Value.sessions
+                }
+            }
+        }
+        $result[$p.Name] = @{
+            credits = [Math]::Round([double]$v.credits, 4)
+            cost = [Math]::Round([double]$v.cost, 4)
+            sessions = [int]$v.sessions
+            models = $models
+        }
+    }
+    return $result
+}
+
+function Build-Data {
+    param(
+        [hashtable]$DaysMap,
+        [string]$GeneratedAt,
+        $LastSuccess,
+        $LastError,
+        [string]$LastAttempt
+    )
+    $keys = @($DaysMap.Keys | Sort-Object)
+    $totalCredits = 0.0
+    $totalCost = 0.0
+    $totalSessions = 0
+    $activeDays = 0
+    $maxDay = $null
+    $modelTotals = @{}
+    $orderedDays = [ordered]@{}
+
+    foreach ($k in $keys) {
+        $d = $DaysMap[$k]
+        $orderedDays[$k] = $d
+        $c = [double]$d.credits
+        if ($c -gt 0) { $activeDays++ }
+        $totalCredits += $c
+        $totalCost += [double]$d.cost
+        $totalSessions += [int]$d.sessions
+        if ($null -eq $maxDay -or $c -gt [double]$maxDay.credits) {
+            $maxDay = @{ date = $k; credits = [Math]::Round($c, 4); cost = [Math]::Round([double]$d.cost, 4) }
+        }
+        foreach ($mn in $d.models.Keys) {
+            if (-not $modelTotals.ContainsKey($mn)) {
+                $modelTotals[$mn] = @{ credits = 0.0; cost = 0.0; sessions = 0 }
+            }
+            $modelTotals[$mn].credits += [double]$d.models[$mn].credits
+            $modelTotals[$mn].cost += [double]$d.models[$mn].cost
+            $modelTotals[$mn].sessions += [int]$d.models[$mn].sessions
+        }
+    }
+
+    $modelsOut = @{}
+    foreach ($mn in $modelTotals.Keys) {
+        $modelsOut[$mn] = @{
+            credits = [Math]::Round($modelTotals[$mn].credits, 4)
+            cost = [Math]::Round($modelTotals[$mn].cost, 4)
+            sessions = [int]$modelTotals[$mn].sessions
+        }
+    }
+
+    $avg = 0.0
+    if ($activeDays -gt 0) { $avg = [Math]::Round($totalCredits / $activeDays, 4) }
+    $today = ([DateTimeOffset]::UtcNow.ToOffset($script:Cst)).ToString('yyyy-MM-dd')
+
+    $meta = [ordered]@{
+        version = 1
+        generated_at = $GeneratedAt
+        first_use_date = $script:FirstUseDate
+        credit_to_cny = $script:CreditToCny
+        range_start = $script:FirstUseDate
+        range_end = $today
+        active_days = $activeDays
+        total_credits = [Math]::Round($totalCredits, 4)
+        total_cost = [Math]::Round($totalCost, 4)
+        total_sessions = $totalSessions
+        avg_daily_credits = $avg
+        max_day = $maxDay
+        models = $modelsOut
+        last_success = $LastSuccess
+        last_error = $LastError
+        last_attempt = $LastAttempt
+    }
+    return [ordered]@{ meta = $meta; days = $orderedDays }
+}
+
+function Save-Data {
+    param($Data)
+    $json = $Data | ConvertTo-Json -Depth 12
+    [System.IO.File]::WriteAllText($script:DataPath, $json, $script:Utf8NoBom)
+}
+
+function Write-Dashboard {
+    param($Data)
+    if (-not (Test-Path -LiteralPath $script:TplPath)) { throw "缺少模板文件：$($script:TplPath)" }
+    $tpl = [System.IO.File]::ReadAllText($script:TplPath, [System.Text.Encoding]::UTF8)
+    $json = $Data | ConvertTo-Json -Depth 12 -Compress
+    $json = $json.Replace('<', '\u003c')
+    $json = $json.Replace([string][char]0x2028, '\u2028').Replace([string][char]0x2029, '\u2029')
+    $html = $tpl.Replace('/*__DATA__*/', $json)
+    [System.IO.File]::WriteAllText($script:HtmlPath, $html, $script:Utf8NoBom)
+}
+
+# ---------------- 主流程 ----------------
+if (-not (Test-Path -LiteralPath $script:LogDir)) {
+    New-Item -ItemType Directory -Path $script:LogDir -Force | Out-Null
+}
+if (Test-Path -LiteralPath $script:LogPath) {
+    try {
+        if ((Get-Item -LiteralPath $script:LogPath).Length -gt 2MB) {
+            Move-Item -LiteralPath $script:LogPath -Destination (Join-Path $script:LogDir 'run.old.log') -Force
+        }
+    } catch { }
+}
+
+$mutex = New-Object System.Threading.Mutex($false, 'PointsTracker_Collector')
+$hasLock = $false
+try {
+    try {
+        $hasLock = $mutex.WaitOne(0)
+    } catch [System.Threading.AbandonedMutexException] {
+        $hasLock = $true
+    }
+    if (-not $hasLock) {
+        Write-Log '已有采集实例正在运行，本次退出' 'WARN'
+        return
+    }
+
+    $mode = '增量'
+    if ($FullRebuild) { $mode = '全量重建' }
+    Write-Log "===== Points Tracker 开始（$mode）====="
+
+    $oldData = $null
+    if (Test-Path -LiteralPath $script:DataPath) {
+        try {
+            $oldData = [System.IO.File]::ReadAllText($script:DataPath, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
+        } catch {
+            Write-Log '旧 data.json 解析失败，将在本次重建' 'WARN'
+            $oldData = $null
+        }
+    }
+    $existingDays = ConvertFrom-ExistingDays $oldData
+
+    $prevSuccess = $null
+    if ($null -ne $oldData -and $null -ne $oldData.PSObject.Properties['meta']) {
+        $m = $oldData.meta
+        if ($null -ne $m.PSObject.Properties['last_success']) { $prevSuccess = [string]$m.last_success }
+    }
+
+    $generatedAt = ([DateTimeOffset]::UtcNow.ToOffset($script:Cst)).ToString('yyyy-MM-dd HH:mm:ss')
+    $today = ([DateTimeOffset]::UtcNow.ToOffset($script:Cst)).ToString('yyyy-MM-dd')
+
+    try {
+        $token = Get-TraeToken
+        Write-Log '已读取本机 Trae 登录态'
+
+        $windowStart = $script:FirstUseDate
+        if (-not $FullRebuild -and $existingDays.Count -gt 0) {
+            $lastDay = @($existingDays.Keys | Sort-Object)[-1]
+            $gapStart = [datetime]::ParseExact($lastDay, 'yyyy-MM-dd', $script:Inv).AddDays(1)
+            $threeDaysAgo = [datetime]::ParseExact($today, 'yyyy-MM-dd', $script:Inv).AddDays(-3)
+            if ($gapStart -lt $threeDaysAgo) {
+                $windowStart = $gapStart.ToString('yyyy-MM-dd')
+            } else {
+                $windowStart = $threeDaysAgo.ToString('yyyy-MM-dd')
+            }
+            if ($windowStart -lt $script:FirstUseDate) { $windowStart = $script:FirstUseDate }
+        }
+
+        $startDt = [datetime]::ParseExact($windowStart, 'yyyy-MM-dd', $script:Inv)
+        $startEpoch = [long]([datetimeoffset]::new($startDt, $script:Cst).ToUnixTimeSeconds())
+        $endEpoch = [long]([datetimeoffset]::UtcNow.ToUnixTimeSeconds())
+
+        Write-Log ("采集范围：{0} 00:00 ~ 当前（epoch {1} ~ {2}）" -f $windowStart, $startEpoch, $endEpoch)
+        $rows = @(Get-UsageRows -Token $token -StartTime $startEpoch -EndTime $endEpoch)
+        Write-Log ("本次获取 {0} 条用量记录" -f $rows.Count)
+        if ($rows.Count -eq 0) { Write-Log '该时间段没有用量记录' 'WARN' }
+
+        $agg = @{}
+        Add-RowsToAgg -Rows $rows -Agg $agg
+        $newDays = Convert-AggToDays $agg
+
+        $allDays = @{}
+        if (-not $FullRebuild) {
+            foreach ($k in $existingDays.Keys) {
+                if ($k -lt $windowStart) { $allDays[$k] = $existingDays[$k] }
+            }
+        }
+        foreach ($k in $newDays.Keys) { $allDays[$k] = $newDays[$k] }
+
+        $data = Build-Data -DaysMap $allDays -GeneratedAt $generatedAt -LastSuccess $generatedAt -LastError $null -LastAttempt $generatedAt
+        Save-Data $data
+        Write-Dashboard $data
+
+        Write-Log ("完成：{0} 天有记录，总积分 {1}，总金额 ¥{2}，总会话 {3}" -f `
+            $data.meta.active_days, $data.meta.total_credits, $data.meta.total_cost, $data.meta.total_sessions)
+        Write-Log '===== Points Tracker 结束 ====='
+    } catch {
+        $err = $_.Exception.Message
+        if ($err -match '401|403|Unauthorized|Forbidden') {
+            $err = $err + '（登录可能已失效，请重新登录 Trae CN）'
+        }
+        Write-Log ("采集失败：{0}" -f $err) 'ERROR'
+
+        try {
+            $failData = Build-Data -DaysMap $existingDays -GeneratedAt $generatedAt -LastSuccess $prevSuccess -LastError $err -LastAttempt $generatedAt
+            Save-Data $failData
+            Write-Dashboard $failData
+            Write-Log '已保留上一次成功采集的数据，并在页面顶部标记错误'
+        } catch {
+            Write-Log ("写入失败状态时出错：{0}" -f $_.Exception.Message) 'ERROR'
+        }
+        exit 1
+    }
+} finally {
+    if ($hasLock) { try { $mutex.ReleaseMutex() } catch { } }
+    try { $mutex.Dispose() } catch { }
+}

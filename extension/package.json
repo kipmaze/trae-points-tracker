@@ -1,0 +1,72 @@
+{
+  "name": "points-tracker",
+  "displayName": "Points Tracker",
+  "description": "在 Trae 内查看积分消耗：右侧栏看板与状态栏今日积分",
+  "version": "0.1.0",
+  "publisher": "local",
+  "engines": {
+    "vscode": "^1.98.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "activationEvents": [
+    "onStartupFinished",
+    "onView:pointsTrackerView"
+  ],
+  "main": "./extension.js",
+  "contributes": {
+    "viewsContainers": {
+      "secondarySidebar": [
+        {
+          "id": "pointsTrackerContainer",
+          "title": "积分",
+          "icon": "media/icon.svg"
+        }
+      ]
+    },
+    "views": {
+      "pointsTrackerContainer": [
+        {
+          "type": "webview",
+          "id": "pointsTrackerView",
+          "name": "积分看板"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "pointsTracker.open",
+        "title": "Points Tracker: 打开积分看板"
+      },
+      {
+        "command": "pointsTracker.openSidebar",
+        "title": "Points Tracker: 在右侧栏打开"
+      },
+      {
+        "command": "pointsTracker.refresh",
+        "title": "Points Tracker: 刷新数据",
+        "icon": "$(refresh)"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "pointsTracker.refresh",
+          "when": "view == pointsTrackerView",
+          "group": "navigation"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "Points Tracker",
+      "properties": {
+        "pointsTracker.dataDir": {
+          "type": "string",
+          "default": "",
+          "description": "存放 data.json 与 run.ps1 的目录；留空时使用用户目录下的 TraePointsTracker"
+        }
+      }
+    }
+  }
+}
