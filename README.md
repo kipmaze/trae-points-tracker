@@ -57,13 +57,15 @@
    powershell -ExecutionPolicy Bypass -File .\install-extension.ps1
    ```
 
-   然后在 Trae 中执行「开发人员: 重新加载窗口」。
+   安装脚本会自动记录当前仓库目录，克隆位置随意；然后在 Trae 中执行「开发人员: 重新加载窗口」。
 
 5. 在 Trae IDE 模式查看：右下角状态栏「今日 xx 积分」，或右侧栏的柱状图「积分」图标；点击打开完整看板。
 
 ## 配置
 
-扩展会读取设置 `pointsTracker.dataDir`，它应指向本仓库目录（即 `data.json` 与 `run.ps1` 所在目录）。未设置时默认使用 `%USERPROFILE%\TraePointsTracker`。
+安装脚本会把仓库目录写入扩展安装目录的 `root.txt`，扩展优先按它读取 `data.json`、调用 `run.ps1`，因此仓库可以放在任意目录。
+
+如果手动复制扩展（没有运行 `install-extension.ps1`），请把设置 `pointsTracker.dataDir` 指向本仓库目录（即 `data.json` 与 `run.ps1` 所在目录）。两者都没有时才会回退到 `%USERPROFILE%\TraePointsTracker`。移动仓库后请重新运行一次 `install-extension.ps1`。
 
 ## 数据与隐私
 

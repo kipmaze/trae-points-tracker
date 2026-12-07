@@ -21,7 +21,17 @@ function log(message) {
 
 function getRoot() {
     const value = vscode.workspace.getConfiguration('pointsTracker').get('dataDir');
-    return value && String(value).trim() ? String(value).trim() : path.join(os.homedir(), 'TraePointsTracker');
+    if (value && String(value).trim()) {
+        return String(value).trim();
+    }
+    // 安装扩展时写入的安装目录，跟随当前项目位置，避免换机器/换盘符后找不到采集脚本
+    try {
+        const marker = fs.readFileSync(path.join(__dirname, 'root.txt'), 'utf8').replace(/^\uFEFF/, '').trim();
+        if (marker) {
+            return marker;
+        }
+    } catch (err) { }
+    return path.join(os.homedir(), 'TraePointsTracker');
 }
 
 function getDataPath() {
@@ -134,6 +144,7 @@ class DashboardViewProvider {
         this.view = view;
         view.webview.options = { enableScripts: true };
         view.webview.html = buildHtml();
+        attachRefreshHandler(view.webview);
         view.onDidDispose(function () {
             if (this.view === view) {
                 this.view = undefined;
@@ -172,6 +183,7 @@ function openPanel() {
         { enableScripts: true, retainContextWhenHidden: true }
     );
     panel.webview.html = buildHtml();
+    attachRefreshHandler(panel.webview);
     panel.onDidDispose(function () { panel = undefined; });
     log('已打开积分看板标签页');
 }
@@ -214,6 +226,20 @@ async function refreshData() {
     refreshViews();
     log('数据刷新完成');
     vscode.window.setStatusBarMessage('Points Tracker：数据已刷新', 4000);
+}
+
+function attachRefreshHandler(webview) {
+    webview.onDidReceiveMessage(function (msg) {
+        if (!msg || msg.type !== 'refresh') {
+            return;
+        }
+        refreshData().catch(function (err) {
+            log('刷新失败：' + err.message);
+            try {
+                webview.postMessage({ type: 'refresh-error', message: err.message });
+            } catch (e) { }
+        });
+    });
 }
 
 function startWatching(context) {

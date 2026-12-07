@@ -16,6 +16,10 @@ $script:LogPath = Join-Path $script:LogDir 'run.log'
 $script:ApiUrl = 'https://api.trae.cn/trae/api/v1/pay/query_user_usage_group_by_session'
 $script:FirstUseDate = '2026-09-10'
 $script:CreditToCny = 0.025
+$script:Cache06Data = Join-Path (Split-Path -Parent $script:Root) '06#token tracker\data.json'
+if (-not (Test-Path -LiteralPath $script:Cache06Data)) {
+    $script:Cache06Data = 'D:\Agent\made\trae\06#token tracker\data.json'
+}
 $script:Cst = [TimeSpan]::FromHours(8)
 $script:Inv = [System.Globalization.CultureInfo]::InvariantCulture
 $script:Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
@@ -133,7 +137,14 @@ function Invoke-TraeApi {
         'Authorization' = 'Cloud-IDE-JWT ' + $Token
         'X-User-Region' = 'CN'
     }
-    return Invoke-RestMethod -Uri $script:ApiUrl -Method Post -Headers $headers -ContentType 'application/json; charset=utf-8' -Body $body -TimeoutSec 60
+    # PS5 对没有声明 charset 的响应默认按 ISO-8859-1 解码，中文预览会乱码；这里按原始 UTF-8 字节解码
+    $resp = Invoke-WebRequest -Uri $script:ApiUrl -Method Post -Headers $headers -ContentType 'application/json; charset=utf-8' -Body $body -TimeoutSec 60 -UseBasicParsing
+    $ms = New-Object System.IO.MemoryStream
+    $stream = $resp.RawContentStream
+    $stream.Position = 0
+    $stream.CopyTo($ms)
+    $text = [System.Text.Encoding]::UTF8.GetString($ms.ToArray())
+    return $text | ConvertFrom-Json
 }
 
 function Get-UsageRows {
@@ -283,13 +294,99 @@ function ConvertFrom-ExistingDays {
     return $result
 }
 
+function Get-LogCutoff {
+    # 保留近 7 天（含今天）
+    return (Get-Date).Date.AddDays(-6)
+}
+
+function Get-UsageLogs {
+    param($Rows, [datetime]$Cutoff)
+    $list = New-Object System.Collections.ArrayList
+    foreach ($r in $Rows) {
+        if ($null -eq $r) { continue }
+        $t = 0L
+        try { $t = [long]$r.usage_time } catch { continue }
+        if ($t -le 0) { continue }
+        $dto = [DateTimeOffset]::FromUnixTimeSeconds($t).ToOffset($script:Cst)
+        if ($dto.DateTime -lt $Cutoff) { continue }
+        $credits = 0.0
+        if ($null -ne $r.credits_float) { $credits = [double]$r.credits_float }
+        $cost = 0.0
+        if ($null -ne $r.cost_money_float) { $cost = [double]$r.cost_money_float }
+        [void]$list.Add([ordered]@{
+            time = $dto.ToString('yyyy-MM-dd HH:mm:ss')
+            agent = 'Trae'
+            model = Get-ModelLabel $r
+            task = [string]$r.user_input_preview
+            tokens = $null
+            credits = [Math]::Round($credits, 4)
+            cost_cny = [Math]::Round($cost, 4)
+            latency_ms = $null
+            sid = [string]$r.session_id
+        })
+    }
+    return $list
+}
+
+function Merge-UsageLogs {
+    param($OldLogs, $NewLogs, [datetime]$Cutoff)
+    $map = @{}
+    foreach ($l in (@($NewLogs) + @($OldLogs))) {
+        if ($null -eq $l) { continue }
+        $time = [string]$l.time
+        if ([string]::IsNullOrWhiteSpace($time)) { continue }
+        try {
+            if ([datetime]::ParseExact($time, 'yyyy-MM-dd HH:mm:ss', $script:Inv) -lt $Cutoff) { continue }
+        } catch { continue }
+        $sid = ''
+        if ($null -ne $l.PSObject.Properties['sid']) { $sid = [string]$l.sid }
+        $key = $time + '|' + [string]$l.model + '|' + [string]$l.credits + '|' + [string]$l.cost_cny + '|' + $sid
+        if (-not $map.ContainsKey($key)) {
+            $map[$key] = [ordered]@{
+                time = $time
+                agent = 'Trae'
+                model = [string]$l.model
+                task = [string]$l.task
+                tokens = $null
+                credits = $l.credits
+                cost_cny = $l.cost_cny
+                latency_ms = $null
+                sid = $sid
+            }
+        }
+    }
+    $out = @($map.Values | Sort-Object { $_.time } -Descending)
+    if ($out.Count -gt 1000) { $out = @($out[0..999]) }
+    return $out
+}
+
+function Get-CacheSnapshot {
+    param([string]$Path)
+    if (-not (Test-Path -LiteralPath $Path)) { return $null }
+    try {
+        $o = [System.IO.File]::ReadAllText($Path, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
+        $m = $o.meta
+        if ($null -eq $m) { return $null }
+        $read = 0L
+        $prompt = 0L
+        if ($null -ne $m.PSObject.Properties['cache_read']) { $read = [long]$m.cache_read }
+        if ($null -ne $m.PSObject.Properties['cache_prompt']) { $prompt = [long]$m.cache_prompt }
+        if ($prompt -le 0) { return $null }
+        $gen = ''
+        if ($null -ne $m.PSObject.Properties['generated_at']) { $gen = [string]$m.generated_at }
+        return @{ read = $read; prompt = $prompt; generated_at = $gen }
+    } catch { return $null }
+}
+
 function Build-Data {
     param(
         [hashtable]$DaysMap,
         [string]$GeneratedAt,
         $LastSuccess,
         $LastError,
-        [string]$LastAttempt
+        [string]$LastAttempt,
+        $Cache = $null,
+        $Logs = $null
     )
     $keys = @($DaysMap.Keys | Sort-Object)
     $totalCredits = 0.0
@@ -348,11 +445,12 @@ function Build-Data {
         avg_daily_credits = $avg
         max_day = $maxDay
         models = $modelsOut
+        cache = $Cache
         last_success = $LastSuccess
         last_error = $LastError
         last_attempt = $LastAttempt
     }
-    return [ordered]@{ meta = $meta; days = $orderedDays }
+    return [ordered]@{ meta = $meta; days = $orderedDays; logs = @($Logs) }
 }
 
 function Save-Data {
@@ -411,6 +509,11 @@ try {
         }
     }
     $existingDays = ConvertFrom-ExistingDays $oldData
+    $oldLogs = @()
+    if ($null -ne $oldData -and $null -ne $oldData.PSObject.Properties['logs']) {
+        $oldLogs = @($oldData.logs)
+    }
+    $logCutoff = Get-LogCutoff
 
     $prevSuccess = $null
     if ($null -ne $oldData -and $null -ne $oldData.PSObject.Properties['meta']) {
@@ -459,7 +562,8 @@ try {
         }
         foreach ($k in $newDays.Keys) { $allDays[$k] = $newDays[$k] }
 
-        $data = Build-Data -DaysMap $allDays -GeneratedAt $generatedAt -LastSuccess $generatedAt -LastError $null -LastAttempt $generatedAt
+        $allLogs = Merge-UsageLogs -OldLogs $oldLogs -NewLogs (Get-UsageLogs -Rows $rows -Cutoff $logCutoff) -Cutoff $logCutoff
+        $data = Build-Data -DaysMap $allDays -GeneratedAt $generatedAt -LastSuccess $generatedAt -LastError $null -LastAttempt $generatedAt -Cache (Get-CacheSnapshot $script:Cache06Data) -Logs $allLogs
         Save-Data $data
         Write-Dashboard $data
 
@@ -474,7 +578,8 @@ try {
         Write-Log ("采集失败：{0}" -f $err) 'ERROR'
 
         try {
-            $failData = Build-Data -DaysMap $existingDays -GeneratedAt $generatedAt -LastSuccess $prevSuccess -LastError $err -LastAttempt $generatedAt
+            $failLogs = Merge-UsageLogs -OldLogs $oldLogs -NewLogs @() -Cutoff $logCutoff
+            $failData = Build-Data -DaysMap $existingDays -GeneratedAt $generatedAt -LastSuccess $prevSuccess -LastError $err -LastAttempt $generatedAt -Cache (Get-CacheSnapshot $script:Cache06Data) -Logs $failLogs
             Save-Data $failData
             Write-Dashboard $failData
             Write-Log '已保留上一次成功采集的数据，并在页面顶部标记错误'
