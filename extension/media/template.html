@@ -345,7 +345,7 @@
 
   <footer>
     数据来源：Trae 官方用量接口（仅读取本机登录态，不上传任何数据）。1 积分 = ¥0.025。<br>
-    缓存命中率取自 06#token tracker 的本机 Claude/Codex 统计（Trae 接口不返回 token 缓存明细）。<br>
+    缓存命中率来自本机 Claude/Codex 会话记录（优先使用 Token Tracker 汇总，缺失时按近 7 天计算）；Trae 接口不返回 token 缓存明细。<br>
     计划任务每日 <code>00:05</code> 汇总前一天数据；开机后 2 分钟自动补跑，避免漏记。<br>
     点击右上角 <code>刷新数据</code> 即可立即更新（Trae 扩展内稍等几秒）；原始数据保存在 <code>data.json</code>。
   </footer>
@@ -455,10 +455,12 @@
     ];
     var cache = meta.cache || null;
     var cacheVal = '—';
-    var cacheSub = '运行 06 采集后可统计';
+    var cacheSub = '本机暂无 Claude/Codex 会话记录';
     if (cache && Number(cache.prompt) > 0){
       cacheVal = (Number(cache.read || 0) / Number(cache.prompt) * 100).toFixed(1) + '%';
-      cacheSub = 'Claude/Codex · 读 ' + compactNum(cache.read) + ' / 提示 ' + compactNum(cache.prompt);
+      cacheSub = (cache.source === 'local-7d' ? '本机近 7 天' : 'Claude/Codex') +
+        ' · 读 ' + compactNum(cache.read) + ' / 提示 ' + compactNum(cache.prompt);
+      if (cache.generated_at) cacheSub += ' · 截至 ' + String(cache.generated_at).slice(5, 16);
     }
     items.push({k: '缓存命中率', v: cacheVal, sub: cacheSub, cls: ''});
     var html = '';

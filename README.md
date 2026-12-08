@@ -71,6 +71,7 @@
 
 - 仅在本机读取 Trae 登录态 `%APPDATA%\Trae CN\User\globalStorage\storage.json`，用于获取访问 token。
 - 用量数据来自 Trae 官方接口，只保存在本地 `data.json`。
+- 缓存命中率来自本机 Codex/Claude 会话记录（优先使用同目录 Token Tracker 的汇总，缺失时按近 7 天计算）；没有相关会话时显示 `—`，不影响积分统计。
 - 仓库不包含任何个人用量数据、日志或访问凭据。
 
 ## 已知限制

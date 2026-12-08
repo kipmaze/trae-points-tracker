@@ -17,9 +17,6 @@ $script:ApiUrl = 'https://api.trae.cn/trae/api/v1/pay/query_user_usage_group_by_
 $script:FirstUseDate = '2026-09-10'
 $script:CreditToCny = 0.025
 $script:Cache06Data = Join-Path (Split-Path -Parent $script:Root) '06#token tracker\data.json'
-if (-not (Test-Path -LiteralPath $script:Cache06Data)) {
-    $script:Cache06Data = 'D:\Agent\made\trae\06#token tracker\data.json'
-}
 $script:Cst = [TimeSpan]::FromHours(8)
 $script:Inv = [System.Globalization.CultureInfo]::InvariantCulture
 $script:Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
@@ -360,22 +357,120 @@ function Merge-UsageLogs {
     return $out
 }
 
+function Get-LocalCacheSnapshot {
+    # 本机 Codex/Claude 会话的缓存命中（近 7 天），用于没有 06 汇总时的兜底
+    param([datetime]$Cutoff)
+    $read = 0L
+    $prompt = 0L
+
+    $codexRoot = Join-Path $env:USERPROFILE '.codex\sessions'
+    if (Test-Path -LiteralPath $codexRoot) {
+        $files = @(Get-ChildItem -LiteralPath $codexRoot -Recurse -Filter '*.jsonl' -ErrorAction SilentlyContinue |
+            Where-Object { $_.LastWriteTime -ge $Cutoff.AddDays(-1) })
+        foreach ($f in $files) {
+            $fs = $null
+            try { $fs = [System.IO.File]::Open($f.FullName, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite) } catch { continue }
+            try {
+                $reader = New-Object System.IO.StreamReader($fs, [System.Text.Encoding]::UTF8)
+                try {
+                    while ($true) {
+                        $line = $reader.ReadLine()
+                        if ($null -eq $line) { break }
+                        if ($line.IndexOf('"token_usage_record"', [StringComparison]::Ordinal) -lt 0) { continue }
+                        $o = $null
+                        try { $o = $line | ConvertFrom-Json } catch { continue }
+                        if ($o.type -ne 'token_usage_record' -or $null -eq $o.payload) { continue }
+                        $ts = $null
+                        try { $ts = [DateTimeOffset]::Parse([string]$o.timestamp).ToOffset($script:Cst).DateTime } catch { continue }
+                        if ($ts -lt $Cutoff) { continue }
+                        $u = $o.payload.usage
+                        if ($null -eq $u) { continue }
+                        $inp = 0L; $cached = 0L
+                        if ($null -ne $u.input_tokens) { $inp = [long]$u.input_tokens }
+                        if ($null -ne $u.cached_input_tokens) { $cached = [long]$u.cached_input_tokens }
+                        $prompt += $inp
+                        $read += $cached
+                    }
+                } finally { $reader.Dispose() }
+            } finally { if ($null -ne $fs) { $fs.Dispose() } }
+        }
+    }
+
+    $claudeRoot = Join-Path $env:USERPROFILE '.claude\projects'
+    if (Test-Path -LiteralPath $claudeRoot) {
+        $files = @(Get-ChildItem -LiteralPath $claudeRoot -Recurse -Filter '*.jsonl' -ErrorAction SilentlyContinue |
+            Where-Object { $_.LastWriteTime -ge $Cutoff.AddDays(-1) })
+        foreach ($f in $files) {
+            $seen = New-Object 'System.Collections.Generic.HashSet[string]'
+            $fs = $null
+            try { $fs = [System.IO.File]::Open($f.FullName, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite) } catch { continue }
+            try {
+                $reader = New-Object System.IO.StreamReader($fs, [System.Text.Encoding]::UTF8)
+                try {
+                    while ($true) {
+                        $line = $reader.ReadLine()
+                        if ($null -eq $line) { break }
+                        if ($line.IndexOf('"type":"assistant"', [StringComparison]::Ordinal) -lt 0) { continue }
+                        $o = $null
+                        try { $o = $line | ConvertFrom-Json } catch { continue }
+                        if ($o.type -ne 'assistant' -or $null -eq $o.message) { continue }
+                        $ts = $null
+                        try { $ts = [DateTimeOffset]::Parse([string]$o.timestamp).ToOffset($script:Cst).DateTime } catch { continue }
+                        if ($ts -lt $Cutoff) { continue }
+                        $mid = [string]$o.message.id
+                        if ([string]::IsNullOrWhiteSpace($mid)) { $mid = [string]$o.uuid }
+                        if ($mid -and -not $seen.Add($mid)) { continue }
+                        $u = $o.message.usage
+                        if ($null -eq $u) { continue }
+                        $inp = 0L; $cr = 0L; $cc = 0L
+                        if ($null -ne $u.input_tokens) { $inp = [long]$u.input_tokens }
+                        if ($null -ne $u.cache_read_input_tokens) { $cr = [long]$u.cache_read_input_tokens }
+                        if ($null -ne $u.cache_creation_input_tokens) { $cc = [long]$u.cache_creation_input_tokens }
+                        $prompt += $inp + $cr + $cc
+                        $read += $cr
+                    }
+                } finally { $reader.Dispose() }
+            } finally { if ($null -ne $fs) { $fs.Dispose() } }
+        }
+    }
+
+    if ($prompt -le 0) { return $null }
+    $now = ([DateTimeOffset]::UtcNow.ToOffset($script:Cst)).ToString('yyyy-MM-dd HH:mm:ss')
+    return @{ read = $read; prompt = $prompt; generated_at = $now; source = 'local-7d' }
+}
+
 function Get-CacheSnapshot {
     param([string]$Path)
-    if (-not (Test-Path -LiteralPath $Path)) { return $null }
-    try {
-        $o = [System.IO.File]::ReadAllText($Path, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
-        $m = $o.meta
-        if ($null -eq $m) { return $null }
-        $read = 0L
-        $prompt = 0L
-        if ($null -ne $m.PSObject.Properties['cache_read']) { $read = [long]$m.cache_read }
-        if ($null -ne $m.PSObject.Properties['cache_prompt']) { $prompt = [long]$m.cache_prompt }
-        if ($prompt -le 0) { return $null }
-        $gen = ''
-        if ($null -ne $m.PSObject.Properties['generated_at']) { $gen = [string]$m.generated_at }
-        return @{ read = $read; prompt = $prompt; generated_at = $gen }
-    } catch { return $null }
+    $snap = $null
+    if (Test-Path -LiteralPath $Path) {
+        try {
+            $o = [System.IO.File]::ReadAllText($Path, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
+            $m = $o.meta
+            if ($null -ne $m) {
+                $read = 0L
+                $prompt = 0L
+                if ($null -ne $m.PSObject.Properties['cache_read']) { $read = [long]$m.cache_read }
+                if ($null -ne $m.PSObject.Properties['cache_prompt']) { $prompt = [long]$m.cache_prompt }
+                if ($prompt -gt 0) {
+                    $gen = ''
+                    if ($null -ne $m.PSObject.Properties['generated_at']) { $gen = [string]$m.generated_at }
+                    $snap = @{ read = $read; prompt = $prompt; generated_at = $gen; source = 'token-tracker' }
+                }
+            }
+        } catch { }
+    }
+
+    $fresh = $false
+    if ($null -ne $snap -and -not [string]::IsNullOrWhiteSpace([string]$snap.generated_at)) {
+        try {
+            $fresh = (((Get-Date) - [datetime]::ParseExact([string]$snap.generated_at, 'yyyy-MM-dd HH:mm:ss', $script:Inv)).TotalHours -le 48)
+        } catch { }
+    }
+    if ($fresh) { return $snap }
+
+    $local = Get-LocalCacheSnapshot -Cutoff ((Get-Date).Date.AddDays(-6))
+    if ($null -ne $local) { return $local }
+    return $snap
 }
 
 function Build-Data {
