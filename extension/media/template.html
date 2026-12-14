@@ -130,16 +130,23 @@
   .chip{border:1px solid var(--border);background:transparent;color:var(--muted);border-radius:999px;padding:4px 12px;font-size:12px;cursor:pointer}
   .chip:hover{color:var(--text);border-color:var(--hover-border)}
   .chip.active{background:var(--accent);border-color:var(--accent);color:#fff}
-  .datebar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:14px}
-  .datebar > label{color:var(--muted);font-size:12px}
-  .datebar input[type=date]{
+
+  /* 顶部时间切换 */
+  .rangebar{
+    display:flex;align-items:center;gap:12px;flex-wrap:wrap;
+    background:var(--panel);border:1px solid var(--border);border-radius:10px;
+    padding:10px 14px;margin-bottom:18px;
+  }
+  .rangebar .chip{padding:3px 12px}
+  .rangebar .custom-range{display:flex;align-items:center;gap:6px;margin-left:auto;flex-wrap:wrap}
+  .rangebar .custom-range label{color:var(--muted);font-size:12px}
+  .rangebar .sep{color:var(--muted);font-size:12px}
+  .rangebar input[type=date]{
     background:var(--panel2);border:1px solid var(--border);color:var(--text);
     border-radius:8px;padding:4px 8px;font:12px "Segoe UI","Microsoft YaHei",system-ui,sans-serif;
   }
-  .datebar input[type=date]:focus{outline:none;border-color:var(--accent)}
-  .datebar .chip{padding:3px 10px}
-  .datebar .sep{color:var(--muted);font-size:12px}
-  .datebar .info{color:var(--muted);font-size:12px;margin-left:auto}
+  .rangebar input[type=date]:focus{outline:none;border-color:var(--accent)}
+  .rangebar .info{color:var(--muted);font-size:12px;width:100%}
 
   .legend{display:flex;align-items:center;gap:5px;font-size:12px;color:var(--muted)}
   .legend .sw{width:11px;height:11px;border-radius:2px;display:inline-block}
@@ -187,6 +194,10 @@
   .bar-wrap .pct{font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
   .empty{padding:18px 0;color:var(--muted);font-size:13px}
   .tbl .muted{color:var(--muted)}
+  .model-row{cursor:pointer}
+  .model-row.active td{background:rgba(88,166,255,.12);color:var(--text)}
+  .model-row.active td:first-child{box-shadow:inset 2px 0 0 var(--accent)}
+  .panel-head .hint.click{cursor:pointer;color:var(--accent)}
   .log-task{max-width:320px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .log-foot{display:flex;align-items:center;justify-content:flex-end;gap:10px;margin-top:12px;color:var(--muted);font-size:12px}
   .log-foot .theme-btn{height:26px;padding:0 12px}
@@ -258,6 +269,22 @@
     <span id="errText"></span>
   </div>
 
+  <section class="rangebar">
+    <div class="chips" id="rangeChips">
+      <button class="chip" data-r="today" type="button">今天</button>
+      <button class="chip" data-r="7" type="button">近 7 天</button>
+      <button class="chip" data-r="30" type="button">近 30 天</button>
+      <button class="chip" data-r="all" type="button">全部</button>
+    </div>
+    <div class="custom-range">
+      <label for="dateFrom">日期范围</label>
+      <input type="date" id="dateFrom">
+      <span class="sep">至</span>
+      <input type="date" id="dateTo">
+    </div>
+    <span class="info" id="rangeInfo"></span>
+  </section>
+
   <section class="cards" id="cards"></section>
 
   <section class="panel">
@@ -284,19 +311,6 @@
     <div class="panel-head">
       <h2>模型积分汇总</h2>
       <span class="hint" id="modelHint">全量历史 · 按积分排序</span>
-    </div>
-    <div class="datebar">
-      <label for="dateFrom">日期范围</label>
-      <input type="date" id="dateFrom">
-      <span class="sep">至</span>
-      <input type="date" id="dateTo">
-      <div class="chips" id="rangeChips">
-        <button class="chip" data-r="today" type="button">今天</button>
-        <button class="chip" data-r="all" type="button">全部</button>
-        <button class="chip" data-r="7" type="button">近 7 天</button>
-        <button class="chip" data-r="30" type="button">近 30 天</button>
-      </div>
-      <span class="info" id="rangeInfo"></span>
     </div>
     <div class="table-scroll">
       <table class="tbl">
@@ -390,10 +404,10 @@
   var WEEKDAYS = ['周日','周一','周二','周三','周四','周五','周六'];
   var rangeStart = meta.range_start || Object.keys(days).sort()[0] || iso(new Date());
   var rangeEnd = meta.range_end || iso(new Date());
-  var state = { from: rangeStart, to: rangeEnd };
+  var state = { from: rangeStart, to: rangeEnd, range: 'all', model: 'all' };
   (function(){
     var tk = todayKey();
-    if (days[tk]) { state.from = tk; state.to = tk; }
+    if (days[tk]) { state.from = tk; state.to = tk; state.range = 'today'; }
   })();
 
   function $(sel, root){ return (root || document).querySelector(sel); }
@@ -441,33 +455,62 @@
       models: (v && v.models) || {}
     };
   }
+  function modelStats(d, name){
+    var v = days[d];
+    var m = (v && v.models) ? v.models[name] : null;
+    return {
+      credits: m ? Number(m.credits || 0) : 0,
+      cost: m ? Number(m.cost || 0) : 0,
+      sessions: m ? Number(m.sessions || 0) : 0
+    };
+  }
+  function statsOf(d){
+    return state.model === 'all' ? dayStats(d) : modelStats(d, state.model);
+  }
+  function rangeAgg(){
+    var t = {credits: 0, cost: 0, sessions: 0, days: 0, max: null};
+    Object.keys(days).forEach(function(k){
+      if (!dayInRange(k)) return;
+      var s = statsOf(k);
+      if (s.credits > 0 || s.sessions > 0) t.days++;
+      t.credits += s.credits;
+      t.cost += s.cost;
+      t.sessions += s.sessions;
+      if (s.credits > 0 && (!t.max || s.credits > t.max.credits)){
+        t.max = {date: k, credits: s.credits, cost: s.cost};
+      }
+    });
+    return t;
+  }
 
   /* ---------- 顶部总览 ---------- */
   function renderCards(){
-    var maxDay = meta.max_day || null;
+    var t = rangeAgg();
+    var filt = state.model === 'all' ? '' : ' · 仅 ' + state.model;
     var items = [
-      {k: '总积分', v: fmtNum(meta.total_credits, 2), cls: ''},
-      {k: '总消耗', v: money(meta.total_cost), cls: ''},
-      {k: '总会话数', v: fmtNum(meta.total_sessions, 0), cls: ''},
-      {k: '有记录天数', v: fmtNum(meta.active_days, 0) + ' 天', cls: ''},
-      {k: '单日最高', v: maxDay ? fmtNum(maxDay.credits, 2) : '—',
-       sub: maxDay ? (maxDay.date + ' · ' + money(maxDay.cost)) : '暂无数据', cls: ''}
+      {k: '总积分', v: fmtNum(t.credits, 2), sub: '当前区间累计' + filt},
+      {k: '总消耗', v: money(t.cost), sub: '1 积分 = ¥0.025 · 当前区间'},
+      {k: '总会话数', v: fmtNum(t.sessions, 0), sub: '当前区间累计' + filt},
+      {k: '有记录天数', v: fmtNum(t.days, 0) + ' 天', sub: '当前区间' + filt},
+      {k: '单日最高', v: t.max ? fmtNum(t.max.credits, 2) : '—',
+       sub: t.max ? (t.max.date + ' · ' + money(t.max.cost)) : '暂无数据'}
     ];
     var cache = meta.cache || null;
     var cacheVal = '—';
-    var cacheSub = '本机暂无 Claude/Codex 会话记录';
+    var cacheSub = '整体口径，不随筛选变化';
     if (cache && Number(cache.prompt) > 0){
       cacheVal = (Number(cache.read || 0) / Number(cache.prompt) * 100).toFixed(1) + '%';
       cacheSub = (cache.source === 'local-7d' ? '本机近 7 天' : 'Claude/Codex') +
-        ' · 读 ' + compactNum(cache.read) + ' / 提示 ' + compactNum(cache.prompt);
+        ' · 读 ' + compactNum(cache.read) + ' / 提示 ' + compactNum(cache.prompt) +
+        ' · 整体口径，不随筛选变化';
       if (cache.generated_at) cacheSub += ' · 截至 ' + String(cache.generated_at).slice(5, 16);
     }
-    items.push({k: '缓存命中率', v: cacheVal, sub: cacheSub, cls: ''});
+    items.push({k: '缓存命中率', v: cacheVal, sub: cacheSub});
     var html = '';
     items.forEach(function(it){
       html += '<div class="card"><span class="k">' + it.k + '</span>' +
               '<span class="v">' + it.v + '</span>' +
-              (it.sub ? '<span class="sub2" title="' + it.sub + '">' + it.sub + '</span>' : '') +
+              (it.sub ? '<span class="sub2" title="' + escapeHtml(it.sub) + '">' + escapeHtml(it.sub) + '</span>' : '') +
               '</div>';
     });
     $('#cards').innerHTML = html;
@@ -478,7 +521,7 @@
   function computeLevels(){
     var vals = [];
     Object.keys(days).forEach(function(d){
-      var v = Number(days[d].credits || 0);
+      var v = statsOf(d).credits;
       if (v > 0 && d >= rangeStart && d <= rangeEnd) vals.push(v);
     });
     vals.sort(function(a, b){ return a - b; });
@@ -534,7 +577,7 @@
         if (d < rangeStart || d > rangeEnd){
           el.className += ' out';
         } else {
-          var st = dayStats(d);
+          var st = statsOf(d);
           el.setAttribute('data-date', d);
           el.setAttribute('data-level', levelOf(st.credits));
           el.setAttribute('aria-label', d + ' ' + fmtNum(st.credits, 2) + ' 积分');
@@ -562,8 +605,9 @@
   /* ---------- Tooltip ---------- */
   var tip = $('#tooltip');
   function showTip(e, d){
-    var st = dayStats(d);
-    tip.innerHTML = '<div class="tdate">' + d + ' ' + WEEKDAYS[parseDate(d).getUTCDay()] + '</div>' +
+    var st = statsOf(d);
+    tip.innerHTML = '<div class="tdate">' + d + ' ' + WEEKDAYS[parseDate(d).getUTCDay()] +
+      (state.model === 'all' ? '' : ' · ' + escapeHtml(state.model)) + '</div>' +
       '<div class="trow"><span>积分</span><b>' + fmtNum(st.credits, 2) + '</b></div>' +
       '<div class="trow"><span>金额</span><b>' + money(st.cost) + '</b></div>' +
       '<div class="trow"><span>会话数</span><b>' + fmtNum(st.sessions, 0) + '</b></div>';
@@ -587,26 +631,33 @@
   /* ---------- 弹窗 ---------- */
   var modal = $('#modal');
   function openModal(d){
-    var st = dayStats(d);
-    $('#mTitle').textContent = d + ' ' + WEEKDAYS[parseDate(d).getUTCDay()];
-    $('#mSub').textContent = st.credits > 0 ? '当天使用记录' : '当天无使用记录';
+    var filt = state.model !== 'all';
+    var all = dayStats(d);
+    var st = filt ? modelStats(d, state.model) : all;
+    $('#mTitle').textContent = d + ' ' + WEEKDAYS[parseDate(d).getUTCDay()] +
+      (filt ? ' · ' + state.model : '');
+    $('#mSub').textContent = filt
+      ? (st.credits > 0 || st.sessions > 0 ? '仅显示模型 ' + state.model + ' 的记录' : '当天没有该模型的使用记录')
+      : (st.credits > 0 ? '当天使用记录' : '当天无使用记录');
     $('#mStats').innerHTML =
       '<div class="mstat"><div class="k">积分</div><div class="v">' + fmtNum(st.credits, 2) + '</div></div>' +
       '<div class="mstat"><div class="k">金额</div><div class="v">' + money(st.cost) + '</div></div>' +
       '<div class="mstat"><div class="k">会话数</div><div class="v">' + fmtNum(st.sessions, 0) + '</div></div>';
 
-    var names = Object.keys(st.models).sort(function(a, b){
-      return Number(st.models[b].credits || 0) - Number(st.models[a].credits || 0);
+    var names = Object.keys(all.models).sort(function(a, b){
+      return Number(all.models[b].credits || 0) - Number(all.models[a].credits || 0);
     });
+    if (filt) names = names.filter(function(n){ return n === state.model; });
     var rows = '';
     names.forEach(function(n){
-      var m = st.models[n];
+      var m = all.models[n];
       rows += '<tr><td class="mname">' + escapeHtml(n) + '</td>' +
         '<td class="num">' + fmtNum(m.credits, 2) + '</td>' +
         '<td class="num">' + money(m.cost) + '</td>' +
         '<td class="num">' + fmtNum(m.sessions, 0) + '</td></tr>';
     });
     $('#mModelRows').innerHTML = rows;
+    $('#mEmpty').textContent = filt ? '当天没有该模型的使用记录。' : '当天没有使用记录。';
     $('#mEmpty').hidden = names.length > 0;
     var tbl = $('#mModelRows').closest('table');
     tbl.style.display = names.length ? '' : 'none';
@@ -655,42 +706,53 @@
     var names = Object.keys(models).sort(function(a, b){
       return Number(models[b].credits || 0) - Number(models[a].credits || 0);
     });
+    var hint = $('#modelHint');
     if (!names.length){
       $('#modelRows').innerHTML = '<tr><td colspan="5" class="empty">所选范围内暂无数据</td></tr>';
-      $('#modelHint').textContent = '所选范围 · 无记录';
-      return;
+      hint.textContent = state.model === 'all'
+        ? '所选范围 · 无记录'
+        : '已筛选 ' + state.model + ' · 所选范围无记录，点这里清除';
+    } else {
+      var max = Number(models[names[0]].credits || 0) || 1;
+      var total = r.total.credits || 1;
+      var html = '';
+      names.forEach(function(n){
+        var m = models[n];
+        var c = Number(m.credits || 0);
+        var pct = total ? (c / total * 100) : 0;
+        html += '<tr class="model-row' + (state.model === n ? ' active' : '') +
+          '" data-model="' + escapeHtml(n) + '">' +
+          '<td class="mname">' + escapeHtml(n) + '</td>' +
+          '<td class="num">' + fmtNum(c, 2) + '</td>' +
+          '<td><div class="bar-wrap"><div class="bar" style="width:' + Math.max(2, c / max * 100).toFixed(1) + '%"></div>' +
+          '<span class="pct">' + pct.toFixed(1) + '%</span></div></td>' +
+          '<td class="num">' + money(m.cost) + '</td>' +
+          '<td class="num">' + fmtNum(m.sessions, 0) + '</td>' +
+          '</tr>';
+      });
+      $('#modelRows').innerHTML = html;
+      if (state.model === 'all') hint.textContent = names.length + ' 个模型 · 点击行只看该模型';
+      else if (models[state.model]) hint.textContent = '已筛选 ' + state.model + ' · 再点该行或点这里清除';
+      else hint.textContent = '已筛选 ' + state.model + ' · 当前区间无该模型记录，点这里清除';
     }
-    var max = Number(models[names[0]].credits || 0) || 1;
-    var total = r.total.credits || 1;
-    var html = '';
-    names.forEach(function(n){
-      var m = models[n];
-      var c = Number(m.credits || 0);
-      var pct = total ? (c / total * 100) : 0;
-      html += '<tr>' +
-        '<td class="mname">' + escapeHtml(n) + '</td>' +
-        '<td class="num">' + fmtNum(c, 2) + '</td>' +
-        '<td><div class="bar-wrap"><div class="bar" style="width:' + Math.max(2, c / max * 100).toFixed(1) + '%"></div>' +
-        '<span class="pct">' + pct.toFixed(1) + '%</span></div></td>' +
-        '<td class="num">' + money(m.cost) + '</td>' +
-        '<td class="num">' + fmtNum(m.sessions, 0) + '</td>' +
-        '</tr>';
-    });
-    $('#modelRows').innerHTML = html;
-    $('#modelHint').textContent = names.length + ' 个模型 · 按积分排序';
+    hint.classList.toggle('click', state.model !== 'all');
   }
 
   /* ---------- 请求日志 ---------- */
   var LOGS = Array.isArray(DATA.logs) ? DATA.logs : [];
   var logPage = 1;
   var LOG_PAGE_SIZE = 10;
+  var LOG_HINT_BASE = $('#logHint').textContent;
   function renderLogs(){
-    var total = LOGS.length;
+    var list = state.model === 'all' ? LOGS : LOGS.filter(function(l){
+      return l.model === state.model;
+    });
+    var total = list.length;
     var pages = Math.max(1, Math.ceil(total / LOG_PAGE_SIZE));
     if (logPage > pages) logPage = pages;
     if (logPage < 1) logPage = 1;
     var start = (logPage - 1) * LOG_PAGE_SIZE;
-    var pageRows = LOGS.slice(start, start + LOG_PAGE_SIZE);
+    var pageRows = list.slice(start, start + LOG_PAGE_SIZE);
     var html = '';
     pageRows.forEach(function(l){
       var cost = '—';
@@ -709,6 +771,7 @@
     });
     if (!html) html = '<tr><td colspan="8" class="empty">近 7 天暂无日志</td></tr>';
     $('#logRows').innerHTML = html;
+    $('#logHint').textContent = LOG_HINT_BASE + (state.model === 'all' ? '' : '（模型 ' + state.model + '）');
     $('#logPage').textContent = '第 ' + logPage + ' / ' + pages + ' 页 · 共 ' + total + ' 条';
     $('#logPrev').disabled = logPage <= 1;
     $('#logNext').disabled = logPage >= pages;
@@ -717,61 +780,64 @@
   $('#logNext').onclick = function(){ logPage++; renderLogs(); };
 
   /* ---------- 日期范围 ---------- */
+  function startForDays(n){
+    var sk = iso(addDays(parseDate(rangeEnd), -(n - 1)));
+    if (sk < rangeStart) sk = rangeStart;
+    return sk;
+  }
+  function syncRangeUi(){
+    $('#dateFrom').value = state.from || '';
+    $('#dateTo').value = state.to || '';
+    Array.prototype.forEach.call(document.querySelectorAll('#rangeChips .chip'), function(b){
+      b.classList.toggle('active', b.getAttribute('data-r') === state.range);
+    });
+  }
+  function selectRange(r){
+    state.range = r;
+    if (r === 'today'){
+      state.from = rangeEnd;
+      state.to = rangeEnd;
+    } else if (r === 'all'){
+      state.from = rangeStart;
+      state.to = rangeEnd;
+    } else {
+      state.from = startForDays(parseInt(r, 10));
+      state.to = rangeEnd;
+    }
+    syncRangeUi();
+    renderAll();
+  }
   function initRange(){
     var fromEl = $('#dateFrom');
     var toEl = $('#dateTo');
-    var minD = rangeStart;
-    var maxD = rangeEnd;
-    fromEl.min = minD; fromEl.max = maxD;
-    toEl.min = minD; toEl.max = maxD;
-    fromEl.value = state.from || '';
-    toEl.value = state.to || '';
-
-    function startForDays(n){
-      var sk = iso(addDays(parseDate(maxD), -(n - 1)));
-      if (sk < minD) sk = minD;
-      return sk;
-    }
-    function syncActive(){
-      Array.prototype.forEach.call(document.querySelectorAll('#rangeChips .chip'), function(b){
-        var r = b.getAttribute('data-r');
-        var active = false;
-        if (r === 'today') active = (state.from === maxD && state.to === maxD);
-        else if (r === 'all') active = (state.from === minD && state.to === maxD);
-        else active = (state.from === startForDays(parseInt(r, 10)) && state.to === maxD);
-        b.classList.toggle('active', active);
-      });
-    }
-    function apply(){
-      if (state.from && state.to && state.from > state.to){
-        var t = state.from; state.from = state.to; state.to = t;
-        fromEl.value = state.from; toEl.value = state.to;
-      }
-      syncActive();
-      renderModels();
-    }
-    fromEl.onchange = function(){ state.from = fromEl.value || null; apply(); };
-    toEl.onchange = function(){ state.to = toEl.value || null; apply(); };
+    fromEl.min = rangeStart; fromEl.max = rangeEnd;
+    toEl.min = rangeStart; toEl.max = rangeEnd;
     Array.prototype.forEach.call(document.querySelectorAll('#rangeChips .chip'), function(btn){
-      btn.onclick = function(){
-        var r = btn.getAttribute('data-r');
-        if (r === 'today'){
-          state.from = maxD;
-          state.to = maxD;
-        } else if (r === 'all'){
-          state.from = minD;
-          state.to = maxD;
-        } else {
-          state.from = startForDays(parseInt(r, 10));
-          state.to = maxD;
-        }
-        fromEl.value = state.from || '';
-        toEl.value = state.to || '';
-        syncActive();
-        renderModels();
-      };
+      btn.onclick = function(){ selectRange(btn.getAttribute('data-r')); };
     });
-    syncActive();
+    fromEl.onchange = function(){
+      state.from = fromEl.value || null;
+      if (state.from && state.to && state.from > state.to) state.to = state.from;
+      state.range = 'custom';
+      syncRangeUi();
+      renderAll();
+    };
+    toEl.onchange = function(){
+      state.to = toEl.value || null;
+      if (state.from && state.to && state.to < state.from) state.from = state.to;
+      state.range = 'custom';
+      syncRangeUi();
+      renderAll();
+    };
+    syncRangeUi();
+  }
+
+  function renderAll(){
+    renderCards();
+    computeLevels();
+    renderHeatmap();
+    renderModels();
+    renderLogs();
   }
 
   /* ---------- 主题 ---------- */
@@ -834,6 +900,24 @@
     if (t && t.getAttribute && t.getAttribute('data-date')) openModal(t.getAttribute('data-date'));
   });
 
+  var modelRowsEl = $('#modelRows');
+  modelRowsEl.addEventListener('click', function(e){
+    var t = e.target;
+    while (t && t !== modelRowsEl && !(t.getAttribute && t.getAttribute('data-model'))) t = t.parentNode;
+    if (!t || t === modelRowsEl || !t.getAttribute) return;
+    var m = t.getAttribute('data-model');
+    if (!m) return;
+    state.model = (state.model === m) ? 'all' : m;
+    logPage = 1;
+    renderAll();
+  });
+  $('#modelHint').onclick = function(){
+    if (state.model === 'all') return;
+    state.model = 'all';
+    logPage = 1;
+    renderAll();
+  };
+
   var resizeTimer = null;
   window.addEventListener('resize', function(){
     if (resizeTimer) clearTimeout(resizeTimer);
@@ -850,12 +934,8 @@
       (meta.last_attempt ? '（' + meta.last_attempt + '）' : '') + '。当前展示的是上一次成功采集的数据。';
   }
   applyTheme(document.documentElement.getAttribute('data-theme') || 'dark');
-  renderCards();
-  computeLevels();
-  renderHeatmap();
   initRange();
-  renderModels();
-  renderLogs();
+  renderAll();
 })();
 </script>
 </body>
