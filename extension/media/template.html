@@ -331,7 +331,7 @@
   <section class="panel">
     <div class="panel-head">
       <h2>请求日志</h2>
-      <span class="hint" id="logHint">近 7 天 · 接口按会话聚合，只返回输入预览（不含回复内容/token/延迟）</span>
+      <span class="hint" id="logHint">接口按会话聚合，只返回输入预览（不含回复内容/token/延迟）</span>
     </div>
     <div class="table-scroll">
       <table class="tbl">
@@ -743,9 +743,18 @@
   var logPage = 1;
   var LOG_PAGE_SIZE = 10;
   var LOG_HINT_BASE = $('#logHint').textContent;
+  var LOG_MIN_DATE = (function(){
+    var m = '';
+    LOGS.forEach(function(l){
+      var k = String(l.time || '').slice(0, 10);
+      if (k && (!m || k < m)) m = k;
+    });
+    return m;
+  })();
   function renderLogs(){
-    var list = state.model === 'all' ? LOGS : LOGS.filter(function(l){
-      return l.model === state.model;
+    var list = LOGS.filter(function(l){
+      if (state.model !== 'all' && l.model !== state.model) return false;
+      return dayInRange(String(l.time || '').slice(0, 10));
     });
     var total = list.length;
     var pages = Math.max(1, Math.ceil(total / LOG_PAGE_SIZE));
@@ -769,9 +778,9 @@
         '<td class="num">' + (l.latency_ms == null ? '—' : fmtNum(l.latency_ms, 0) + ' ms') + '</td>' +
         '</tr>';
     });
-    if (!html) html = '<tr><td colspan="8" class="empty">近 7 天暂无日志</td></tr>';
+    if (!html) html = '<tr><td colspan="8" class="empty">当前区间暂无日志</td></tr>';
     $('#logRows').innerHTML = html;
-    $('#logHint').textContent = LOG_HINT_BASE + (state.model === 'all' ? '' : '（模型 ' + state.model + '）');
+    $('#logHint').textContent = '区间 ' + state.from + ' – ' + state.to + (state.model === 'all' ? '' : '（模型 ' + state.model + '）') + (LOG_MIN_DATE && state.from < LOG_MIN_DATE ? '（日志源最早到 ' + LOG_MIN_DATE + '）' : '') + ' · ' + LOG_HINT_BASE;
     $('#logPage').textContent = '第 ' + logPage + ' / ' + pages + ' 页 · 共 ' + total + ' 条';
     $('#logPrev').disabled = logPage <= 1;
     $('#logNext').disabled = logPage >= pages;
