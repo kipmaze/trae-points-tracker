@@ -336,8 +336,15 @@ function Merge-UsageLogs {
             if ([datetime]::ParseExact($time, 'yyyy-MM-dd HH:mm:ss', $script:Inv) -lt $Cutoff) { continue }
         } catch { continue }
         $sid = ''
-        if ($null -ne $l.PSObject.Properties['sid']) { $sid = [string]$l.sid }
-        $key = $time + '|' + [string]$l.model + '|' + [string]$l.credits + '|' + [string]$l.cost_cny + '|' + $sid
+        if ($l -is [System.Collections.IDictionary]) {
+            if ($l.Contains('sid')) { $sid = [string]$l['sid'] }
+        } elseif ($null -ne $l.PSObject.Properties['sid']) { $sid = [string]$l.sid }
+        # 同一消息（sid）的消耗可能随生成继续变化，按 sid 覆盖旧值，避免日志里出现重复行
+        if ($sid) {
+            $key = 'sid:' + $sid
+        } else {
+            $key = $time + '|' + [string]$l.model + '|' + [string]$l.credits + '|' + [string]$l.cost_cny
+        }
         if (-not $map.ContainsKey($key)) {
             $map[$key] = [ordered]@{
                 time = $time
@@ -565,6 +572,176 @@ function Write-Dashboard {
     [System.IO.File]::WriteAllText($script:HtmlPath, $html, $script:Utf8NoBom)
 }
 
+# ---------------- 新计费通道补充采集 ----------------
+# 客户端新版本把每条消息的消耗放到新服务上：get_session_usage 按「用户消息 ID」查单条积分；
+# 旧账单接口 query_user_usage_group_by_session 在 2026-12-22 16:56 之后不再返回新记录。
+# 这里从 Trae 渲染日志里提取用户消息 ID，查新接口补齐，结果写入缓存，日志被清理后也能保留。
+$script:CommercialBase = 'https://trae-api-cn.mchost.guru'
+$script:TraeLogsRoot = Join-Path $env:APPDATA 'Trae CN\logs'
+$script:SessionUsageCachePath = Join-Path $script:LogDir 'session_usage_cache.json'
+
+function Invoke-CommercialApi {
+    param([string]$Token, [string]$Path, [hashtable]$Body)
+    $json = $Body | ConvertTo-Json -Compress -Depth 6
+    $bytes = [System.Text.Encoding]::UTF8.GetBytes($json)
+    $headers = @{
+        'Authorization' = 'Cloud-IDE-JWT ' + $Token
+        'X-User-Region' = 'CN'
+    }
+    $resp = Invoke-WebRequest -Uri ($script:CommercialBase + $Path) -Method Post -Headers $headers -ContentType 'application/json; charset=utf-8' -Body $bytes -TimeoutSec 30 -UseBasicParsing
+    $ms = New-Object System.IO.MemoryStream
+    $stream = $resp.RawContentStream
+    $stream.Position = 0
+    $stream.CopyTo($ms)
+    $text = [System.Text.Encoding]::UTF8.GetString($ms.ToArray())
+    return $text | ConvertFrom-Json
+}
+
+function Get-SessionUsageCache {
+    $empty = @{ messages = @{} }
+    if (-not (Test-Path -LiteralPath $script:SessionUsageCachePath)) { return $empty }
+    try {
+        $obj = [System.IO.File]::ReadAllText($script:SessionUsageCachePath, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
+        $map = @{}
+        if ($null -ne $obj.PSObject.Properties['messages']) {
+            foreach ($p in $obj.messages.PSObject.Properties) {
+                $v = $p.Value
+                $tries = 0
+                if ($null -ne $v.PSObject.Properties['tries']) { $tries = [int]$v.tries }
+                $map[$p.Name] = @{
+                    created_at = [long]$v.created_at
+                    credits = [double]$v.credits
+                    model = [string]$v.model
+                    preview = [string]$v.preview
+                    fetched_at = [long]$v.fetched_at
+                    tries = $tries
+                }
+            }
+        }
+        return @{ messages = $map }
+    } catch { return $empty }
+}
+
+function Save-SessionUsageCache {
+    param([hashtable]$Messages)
+    $payload = [ordered]@{
+        version = 1
+        saved_at = (Get-Date -Format 'yyyy-MM-dd HH:mm:ss')
+        messages = $Messages
+    }
+    try {
+        $json = $payload | ConvertTo-Json -Depth 6 -Compress
+        [System.IO.File]::WriteAllText($script:SessionUsageCachePath, $json, $script:Utf8NoBom)
+    } catch { }
+}
+
+function Get-TraeMessageIdsFromLogs {
+    # 从 renderer.log 的 MetadataHandler 行里找 reply_to_message_id（即计费用的用户消息 ID）与发送时间
+    param([datetime]$Cutoff)
+    $found = @{}
+    if (-not (Test-Path -LiteralPath $script:TraeLogsRoot)) { return $found }
+    $files = @(Get-ChildItem -LiteralPath $script:TraeLogsRoot -Recurse -Filter 'renderer.log' -ErrorAction SilentlyContinue |
+        Where-Object { $_.LastWriteTime -ge $Cutoff })
+    foreach ($f in $files) {
+        $text = ''
+        try {
+            $fs = [System.IO.File]::Open($f.FullName, 'Open', 'Read', 'ReadWrite')
+            try {
+                $sr = New-Object System.IO.StreamReader($fs, [System.Text.Encoding]::UTF8)
+                $text = $sr.ReadToEnd()
+                $sr.Dispose()
+            } finally { $fs.Dispose() }
+        } catch { continue }
+        foreach ($line in ($text -split "`n")) {
+            if ($line.IndexOf('"reply_to_message_id"', [StringComparison]::Ordinal) -lt 0) { continue }
+            $m = [regex]::Match($line, '"reply_to_message_id":"([0-9a-f]{24})"')
+            if (-not $m.Success) { continue }
+            $id = $m.Groups[1].Value
+            if ($found.ContainsKey($id)) { continue }
+            $ct = 0L
+            $mc = [regex]::Match($line, '"created_at":(\d{13})')
+            if ($mc.Success) { $ct = [long][Math]::Floor([double]$mc.Groups[1].Value / 1000) }
+            if ($ct -le 0) { continue }
+            $found[$id] = $ct
+        }
+    }
+    return $found
+}
+
+function Get-TraeSessionUsageRows {
+    # 返回与旧账单行同结构的“伪行”（usage_time / credits_float / cost_money_float / model_name / session_id / user_input_preview）
+    param([string]$Token, [datetime]$WindowStart, $LedgerRows)
+    $cutoffEpoch = [long]([datetimeoffset]::new($WindowStart, $script:Cst).ToUnixTimeSeconds())
+    $cache = Get-SessionUsageCache
+    $messages = $cache.messages
+    $settled = @{}
+    foreach ($r in $LedgerRows) {
+        if ($null -eq $r) { continue }
+        $sid = [string]$r.session_id
+        if ($sid) { $settled[$sid] = $true }
+    }
+    $dirty = $false
+    $fromLogs = Get-TraeMessageIdsFromLogs -Cutoff $WindowStart
+    foreach ($id in $fromLogs.Keys) {
+        if ($messages.ContainsKey($id)) {
+            if ([long]$messages[$id].created_at -le 0) {
+                $messages[$id].created_at = [long]$fromLogs[$id]
+                $dirty = $true
+            }
+        } else {
+            $messages[$id] = @{ created_at = [long]$fromLogs[$id]; credits = 0.0; model = ''; preview = ''; fetched_at = 0L; tries = 0 }
+            $dirty = $true
+        }
+    }
+    $nowEpoch = [long][DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+    $rows = New-Object System.Collections.ArrayList
+    foreach ($id in @($messages.Keys)) {
+        $e = $messages[$id]
+        $msgAge = $nowEpoch - [long]$e.created_at
+        if ([long]$e.created_at -lt $cutoffEpoch) { continue }
+        if ($settled.ContainsKey($id)) { continue }
+        $tries = 0
+        if ($null -ne $e.tries) { $tries = [int]$e.tries }
+        # 刚发出几小时内的消息可能还在生成、消耗会继续涨，每次重查；已结束且积分大于 0 的只查一次
+        $needFetch = $false
+        if ([long]$e.fetched_at -le 0) { $needFetch = $true }
+        elseif ([double]$e.credits -le 0) { $needFetch = ($msgAge -lt 10800 -and $tries -lt 20) }
+        else { $needFetch = ($msgAge -lt 14400) }
+        if ($needFetch) {
+            $e.tries = $tries + 1
+            $dirty = $true
+            try {
+                $resp = Invoke-CommercialApi -Token $Token -Path '/api/v1/commercial/get_session_usage' -Body @{ session_id = $id }
+                $u = $null
+                if ($null -ne $resp -and $null -ne $resp.PSObject.Properties['user_usage_group_by_session']) { $u = $resp.user_usage_group_by_session }
+                if ($null -ne $u) {
+                    $credits = 0.0
+                    if ($null -ne $u.credits_float) { $credits = [double]$u.credits_float }
+                    $e.credits = $credits
+                    $e.model = [string]$u.model_name
+                    $e.preview = [string]$u.user_input_preview
+                    $e.fetched_at = $nowEpoch
+                }
+            } catch {
+                Write-Log ("新计费通道查询失败（{0}）：{1}" -f $id, $_.Exception.Message) 'WARN'
+            }
+        }
+        if ([double]$e.credits -le 0) { continue }
+        $modelName = [string]$e.model
+        if ([string]::IsNullOrWhiteSpace($modelName)) { $modelName = '未标注模型' }
+        [void]$rows.Add(@{
+            usage_time = [long]$e.created_at
+            credits_float = [double]$e.credits
+            cost_money_float = [Math]::Round([double]$e.credits * $script:CreditToCny, 5)
+            model_name = $modelName
+            session_id = $id
+            user_input_preview = [string]$e.preview
+        })
+    }
+    if ($dirty) { Save-SessionUsageCache -Messages $messages }
+    return $rows
+}
+
 # ---------------- 主流程 ----------------
 if (-not (Test-Path -LiteralPath $script:LogDir)) {
     New-Item -ItemType Directory -Path $script:LogDir -Force | Out-Null
@@ -645,8 +822,17 @@ try {
         Write-Log ("本次获取 {0} 条用量记录" -f $rows.Count)
         if ($rows.Count -eq 0) { Write-Log '该时间段没有用量记录' 'WARN' }
 
+        $suppRows = @()
+        try {
+            $suppRows = @(Get-TraeSessionUsageRows -Token $token -WindowStart $startDt -LedgerRows $rows)
+            Write-Log ("新计费通道补充 {0} 条记录" -f $suppRows.Count)
+        } catch {
+            Write-Log ("新计费通道补充失败：{0}" -f $_.Exception.Message) 'WARN'
+        }
+        $allRows = @($rows) + @($suppRows)
+
         $agg = @{}
-        Add-RowsToAgg -Rows $rows -Agg $agg
+        Add-RowsToAgg -Rows $allRows -Agg $agg
         $newDays = Convert-AggToDays $agg
 
         $allDays = @{}
@@ -657,7 +843,7 @@ try {
         }
         foreach ($k in $newDays.Keys) { $allDays[$k] = $newDays[$k] }
 
-        $allLogs = Merge-UsageLogs -OldLogs $oldLogs -NewLogs (Get-UsageLogs -Rows $rows -Cutoff $logCutoff) -Cutoff $logCutoff
+        $allLogs = Merge-UsageLogs -OldLogs $oldLogs -NewLogs (Get-UsageLogs -Rows $allRows -Cutoff $logCutoff) -Cutoff $logCutoff
         $data = Build-Data -DaysMap $allDays -GeneratedAt $generatedAt -LastSuccess $generatedAt -LastError $null -LastAttempt $generatedAt -Cache (Get-CacheSnapshot $script:Cache06Data) -Logs $allLogs
         Save-Data $data
         Write-Dashboard $data
