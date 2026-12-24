@@ -212,11 +212,22 @@ function Add-RowsToAgg {
         if ($null -ne $r.cost_money_float) { $cost = [double]$r.cost_money_float }
         $sid = [string]$r.session_id
         $model = Get-ModelLabel $r
+        $tok = 0L; $inp = 0L; $outp = 0L; $crd = 0L; $cwr = 0L
+        if ($null -ne $r.tokens) { try { $tok = [long]$r.tokens } catch { } }
+        if ($null -ne $r.input) { try { $inp = [long]$r.input } catch { } }
+        if ($null -ne $r.output) { try { $outp = [long]$r.output } catch { } }
+        if ($null -ne $r.cache_read) { try { $crd = [long]$r.cache_read } catch { } }
+        if ($null -ne $r.cache_creation) { try { $cwr = [long]$r.cache_creation } catch { } }
 
         if (-not $Agg.ContainsKey($date)) {
             $Agg[$date] = @{
                 credits = 0.0
                 cost = 0.0
+                tokens = 0L
+                input = 0L
+                output = 0L
+                cache_read = 0L
+                cache_creation = 0L
                 sessions = New-Object 'System.Collections.Generic.HashSet[string]'
                 models = @{}
             }
@@ -224,18 +235,33 @@ function Add-RowsToAgg {
         $d = $Agg[$date]
         $d.credits += $credits
         $d.cost += $cost
+        $d.tokens += $tok
+        $d.input += $inp
+        $d.output += $outp
+        $d.cache_read += $crd
+        $d.cache_creation += $cwr
         if ($sid) { [void]$d.sessions.Add($sid) }
 
         if (-not $d.models.ContainsKey($model)) {
             $d.models[$model] = @{
                 credits = 0.0
                 cost = 0.0
+                tokens = 0L
+                input = 0L
+                output = 0L
+                cache_read = 0L
+                cache_creation = 0L
                 sessions = New-Object 'System.Collections.Generic.HashSet[string]'
             }
         }
         $m = $d.models[$model]
         $m.credits += $credits
         $m.cost += $cost
+        $m.tokens += $tok
+        $m.input += $inp
+        $m.output += $outp
+        $m.cache_read += $crd
+        $m.cache_creation += $cwr
         if ($sid) { [void]$m.sessions.Add($sid) }
     }
 }
@@ -251,12 +277,22 @@ function Convert-AggToDays {
             $models[$mn] = @{
                 credits = [Math]::Round($m.credits, 4)
                 cost = [Math]::Round($m.cost, 4)
+                tokens = [long]$m.tokens
+                input = [long]$m.input
+                output = [long]$m.output
+                cache_read = [long]$m.cache_read
+                cache_creation = [long]$m.cache_creation
                 sessions = $m.sessions.Count
             }
         }
         $out[$date] = @{
             credits = [Math]::Round($d.credits, 4)
             cost = [Math]::Round($d.cost, 4)
+            tokens = [long]$d.tokens
+            input = [long]$d.input
+            output = [long]$d.output
+            cache_read = [long]$d.cache_read
+            cache_creation = [long]$d.cache_creation
             sessions = $d.sessions.Count
             models = $models
         }
@@ -274,16 +310,38 @@ function ConvertFrom-ExistingDays {
         $models = @{}
         if ($null -ne $v.PSObject.Properties['models']) {
             foreach ($mp in $v.models.PSObject.Properties) {
+                $mt = 0L; $mcr = 0L; $minp = 0L; $mout = 0L; $mcw = 0L
+                if ($null -ne $mp.Value.PSObject.Properties['tokens']) { $mt = [long]$mp.Value.tokens }
+                if ($null -ne $mp.Value.PSObject.Properties['input']) { $minp = [long]$mp.Value.input }
+                if ($null -ne $mp.Value.PSObject.Properties['output']) { $mout = [long]$mp.Value.output }
+                if ($null -ne $mp.Value.PSObject.Properties['cache_read']) { $mcr = [long]$mp.Value.cache_read }
+                if ($null -ne $mp.Value.PSObject.Properties['cache_creation']) { $mcw = [long]$mp.Value.cache_creation }
                 $models[$mp.Name] = @{
                     credits = [Math]::Round([double]$mp.Value.credits, 4)
                     cost = [Math]::Round([double]$mp.Value.cost, 4)
+                    tokens = $mt
+                    input = $minp
+                    output = $mout
+                    cache_read = $mcr
+                    cache_creation = $mcw
                     sessions = [int]$mp.Value.sessions
                 }
             }
         }
+        $dt = 0L; $dcr = 0L; $dinp = 0L; $dout = 0L; $dcw = 0L
+        if ($null -ne $v.PSObject.Properties['tokens']) { $dt = [long]$v.tokens }
+        if ($null -ne $v.PSObject.Properties['input']) { $dinp = [long]$v.input }
+        if ($null -ne $v.PSObject.Properties['output']) { $dout = [long]$v.output }
+        if ($null -ne $v.PSObject.Properties['cache_read']) { $dcr = [long]$v.cache_read }
+        if ($null -ne $v.PSObject.Properties['cache_creation']) { $dcw = [long]$v.cache_creation }
         $result[$p.Name] = @{
             credits = [Math]::Round([double]$v.credits, 4)
             cost = [Math]::Round([double]$v.cost, 4)
+            tokens = $dt
+            input = $dinp
+            output = $dout
+            cache_read = $dcr
+            cache_creation = $dcw
             sessions = [int]$v.sessions
             models = $models
         }
@@ -310,12 +368,18 @@ function Get-UsageLogs {
         if ($null -ne $r.credits_float) { $credits = [double]$r.credits_float }
         $cost = 0.0
         if ($null -ne $r.cost_money_float) { $cost = [double]$r.cost_money_float }
+        $tok = $null; $inp = $null; $outp = $null; $crd = $null; $cwr = $null
+        if ($null -ne $r.tokens) { try { $tok = [long]$r.tokens; $inp = [long]$r.input; $outp = [long]$r.output; $crd = [long]$r.cache_read; $cwr = [long]$r.cache_creation } catch { } }
         [void]$list.Add([ordered]@{
             time = $dto.ToString('yyyy-MM-dd HH:mm:ss')
             agent = 'Trae'
             model = Get-ModelLabel $r
             task = [string]$r.user_input_preview
-            tokens = $null
+            tokens = $tok
+            input = $inp
+            output = $outp
+            cache_read = $crd
+            cache_creation = $cwr
             credits = [Math]::Round($credits, 4)
             cost_cny = [Math]::Round($cost, 4)
             latency_ms = $null
@@ -339,6 +403,20 @@ function Merge-UsageLogs {
         if ($l -is [System.Collections.IDictionary]) {
             if ($l.Contains('sid')) { $sid = [string]$l['sid'] }
         } elseif ($null -ne $l.PSObject.Properties['sid']) { $sid = [string]$l.sid }
+        $tok = $null; $inp = $null; $outp = $null; $crd = $null; $cwr = $null
+        if ($l -is [System.Collections.IDictionary]) {
+            if ($l.Contains('tokens')) { $tok = $l['tokens'] }
+            if ($l.Contains('input')) { $inp = $l['input'] }
+            if ($l.Contains('output')) { $outp = $l['output'] }
+            if ($l.Contains('cache_read')) { $crd = $l['cache_read'] }
+            if ($l.Contains('cache_creation')) { $cwr = $l['cache_creation'] }
+        } else {
+            if ($null -ne $l.PSObject.Properties['tokens']) { $tok = $l.tokens }
+            if ($null -ne $l.PSObject.Properties['input']) { $inp = $l.input }
+            if ($null -ne $l.PSObject.Properties['output']) { $outp = $l.output }
+            if ($null -ne $l.PSObject.Properties['cache_read']) { $crd = $l.cache_read }
+            if ($null -ne $l.PSObject.Properties['cache_creation']) { $cwr = $l.cache_creation }
+        }
         # 同一消息（sid）的消耗可能随生成继续变化，按 sid 覆盖旧值，避免日志里出现重复行
         if ($sid) {
             $key = 'sid:' + $sid
@@ -351,7 +429,11 @@ function Merge-UsageLogs {
                 agent = 'Trae'
                 model = [string]$l.model
                 task = [string]$l.task
-                tokens = $null
+                tokens = $tok
+                input = $inp
+                output = $outp
+                cache_read = $crd
+                cache_creation = $cwr
                 credits = $l.credits
                 cost_cny = $l.cost_cny
                 latency_ms = $null
@@ -608,6 +690,13 @@ function Get-SessionUsageCache {
                 $v = $p.Value
                 $tries = 0
                 if ($null -ne $v.PSObject.Properties['tries']) { $tries = [int]$v.tries }
+                $tokFetched = 0
+                if ($null -ne $v.PSObject.Properties['tok_fetched']) { $tokFetched = [int]$v.tok_fetched }
+                $inTok = 0L; $outTok = 0L; $cacheTok = 0L; $cacheCreate = 0L
+                if ($null -ne $v.PSObject.Properties['in_tok']) { $inTok = [long]$v.in_tok }
+                if ($null -ne $v.PSObject.Properties['out_tok']) { $outTok = [long]$v.out_tok }
+                if ($null -ne $v.PSObject.Properties['cache_tok']) { $cacheTok = [long]$v.cache_tok }
+                if ($null -ne $v.PSObject.Properties['cache_create']) { $cacheCreate = [long]$v.cache_create }
                 $map[$p.Name] = @{
                     created_at = [long]$v.created_at
                     credits = [double]$v.credits
@@ -615,6 +704,11 @@ function Get-SessionUsageCache {
                     preview = [string]$v.preview
                     fetched_at = [long]$v.fetched_at
                     tries = $tries
+                    tok_fetched = $tokFetched
+                    in_tok = $inTok
+                    out_tok = $outTok
+                    cache_tok = $cacheTok
+                    cache_create = $cacheCreate
                 }
             }
         }
@@ -689,7 +783,7 @@ function Get-TraeSessionUsageRows {
                 $dirty = $true
             }
         } else {
-            $messages[$id] = @{ created_at = [long]$fromLogs[$id]; credits = 0.0; model = ''; preview = ''; fetched_at = 0L; tries = 0 }
+            $messages[$id] = @{ created_at = [long]$fromLogs[$id]; credits = 0.0; model = ''; preview = ''; fetched_at = 0L; tries = 0; tok_fetched = 0; in_tok = 0L; out_tok = 0L; cache_tok = 0L; cache_create = 0L }
             $dirty = $true
         }
     }
@@ -707,6 +801,10 @@ function Get-TraeSessionUsageRows {
         if ([long]$e.fetched_at -le 0) { $needFetch = $true }
         elseif ([double]$e.credits -le 0) { $needFetch = ($msgAge -lt 10800 -and $tries -lt 20) }
         else { $needFetch = ($msgAge -lt 14400) }
+        # 老缓存里没有 token 明细（extra_info）的消息：近 7 天内补查一次
+        $tokFetched = 0
+        if ($null -ne $e.tok_fetched) { $tokFetched = [int]$e.tok_fetched }
+        if (-not $needFetch -and $tokFetched -le 0 -and $msgAge -lt 604800) { $needFetch = $true }
         if ($needFetch) {
             $e.tries = $tries + 1
             $dirty = $true
@@ -721,6 +819,19 @@ function Get-TraeSessionUsageRows {
                     $e.model = [string]$u.model_name
                     $e.preview = [string]$u.user_input_preview
                     $e.fetched_at = $nowEpoch
+                    $inTok = 0L; $outTok = 0L; $cacheTok = 0L; $cacheCreate = 0L
+                    if ($null -ne $u.PSObject.Properties['extra_info'] -and $null -ne $u.extra_info) {
+                        $ei = $u.extra_info
+                        if ($null -ne $ei.PSObject.Properties['input_token']) { $inTok = [long]$ei.input_token }
+                        if ($null -ne $ei.PSObject.Properties['output_token']) { $outTok = [long]$ei.output_token }
+                        if ($null -ne $ei.PSObject.Properties['cache_read_token']) { $cacheTok = [long]$ei.cache_read_token }
+                        if ($null -ne $ei.PSObject.Properties['cache_write_token']) { $cacheCreate = [long]$ei.cache_write_token }
+                    }
+                    $e.in_tok = $inTok
+                    $e.out_tok = $outTok
+                    $e.cache_tok = $cacheTok
+                    $e.cache_create = $cacheCreate
+                    $e.tok_fetched = 1
                 }
             } catch {
                 Write-Log ("新计费通道查询失败（{0}）：{1}" -f $id, $_.Exception.Message) 'WARN'
@@ -729,6 +840,11 @@ function Get-TraeSessionUsageRows {
         if ([double]$e.credits -le 0) { continue }
         $modelName = [string]$e.model
         if ([string]::IsNullOrWhiteSpace($modelName)) { $modelName = '未标注模型' }
+        $inT = 0L; $outT = 0L; $cRead = 0L; $cWrite = 0L
+        if ($null -ne $e.in_tok) { $inT = [long]$e.in_tok }
+        if ($null -ne $e.out_tok) { $outT = [long]$e.out_tok }
+        if ($null -ne $e.cache_tok) { $cRead = [long]$e.cache_tok }
+        if ($null -ne $e.cache_create) { $cWrite = [long]$e.cache_create }
         [void]$rows.Add(@{
             usage_time = [long]$e.created_at
             credits_float = [double]$e.credits
@@ -736,6 +852,11 @@ function Get-TraeSessionUsageRows {
             model_name = $modelName
             session_id = $id
             user_input_preview = [string]$e.preview
+            tokens = $(if (($inT + $outT) -gt 0) { $inT + $outT } else { $null })
+            input = $(if (($inT + $outT) -gt 0) { $inT } else { $null })
+            output = $(if (($inT + $outT) -gt 0) { $outT } else { $null })
+            cache_read = $(if (($inT + $outT) -gt 0) { $cRead } else { $null })
+            cache_creation = $(if (($inT + $outT) -gt 0) { $cWrite } else { $null })
         })
     }
     if ($dirty) { Save-SessionUsageCache -Messages $messages }
