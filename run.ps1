@@ -292,8 +292,8 @@ function ConvertFrom-ExistingDays {
 }
 
 function Get-LogCutoff {
-    # 保留近 7 天（含今天）
-    return (Get-Date).Date.AddDays(-6)
+    # 保留全部历史明细（从首次使用日起），与每日汇总一样完整，不再只留近 7 天
+    return [datetime]::ParseExact($script:FirstUseDate, 'yyyy-MM-dd', $script:Inv)
 }
 
 function Get-UsageLogs {
@@ -360,7 +360,7 @@ function Merge-UsageLogs {
         }
     }
     $out = @($map.Values | Sort-Object { $_.time } -Descending)
-    if ($out.Count -gt 1000) { $out = @($out[0..999]) }
+    if ($out.Count -gt 5000) { $out = @($out[0..4999]) }
     return $out
 }
 
