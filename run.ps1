@@ -218,6 +218,7 @@ function Add-RowsToAgg {
         if ($null -ne $r.output) { try { $outp = [long]$r.output } catch { } }
         if ($null -ne $r.cache_read) { try { $crd = [long]$r.cache_read } catch { } }
         if ($null -ne $r.cache_creation) { try { $cwr = [long]$r.cache_creation } catch { } }
+        $hasTok = ($tok -gt 0)
 
         if (-not $Agg.ContainsKey($date)) {
             $Agg[$date] = @{
@@ -228,6 +229,7 @@ function Add-RowsToAgg {
                 output = 0L
                 cache_read = 0L
                 cache_creation = 0L
+                token_requests = 0
                 sessions = New-Object 'System.Collections.Generic.HashSet[string]'
                 models = @{}
             }
@@ -240,6 +242,7 @@ function Add-RowsToAgg {
         $d.output += $outp
         $d.cache_read += $crd
         $d.cache_creation += $cwr
+        if ($hasTok) { $d.token_requests += 1 }
         if ($sid) { [void]$d.sessions.Add($sid) }
 
         if (-not $d.models.ContainsKey($model)) {
@@ -251,6 +254,7 @@ function Add-RowsToAgg {
                 output = 0L
                 cache_read = 0L
                 cache_creation = 0L
+                token_requests = 0
                 sessions = New-Object 'System.Collections.Generic.HashSet[string]'
             }
         }
@@ -262,6 +266,7 @@ function Add-RowsToAgg {
         $m.output += $outp
         $m.cache_read += $crd
         $m.cache_creation += $cwr
+        if ($hasTok) { $m.token_requests += 1 }
         if ($sid) { [void]$m.sessions.Add($sid) }
     }
 }
@@ -282,6 +287,7 @@ function Convert-AggToDays {
                 output = [long]$m.output
                 cache_read = [long]$m.cache_read
                 cache_creation = [long]$m.cache_creation
+                token_requests = [int]$m.token_requests
                 sessions = $m.sessions.Count
             }
         }
@@ -293,6 +299,7 @@ function Convert-AggToDays {
             output = [long]$d.output
             cache_read = [long]$d.cache_read
             cache_creation = [long]$d.cache_creation
+            token_requests = [int]$d.token_requests
             sessions = $d.sessions.Count
             models = $models
         }
@@ -310,12 +317,13 @@ function ConvertFrom-ExistingDays {
         $models = @{}
         if ($null -ne $v.PSObject.Properties['models']) {
             foreach ($mp in $v.models.PSObject.Properties) {
-                $mt = 0L; $mcr = 0L; $minp = 0L; $mout = 0L; $mcw = 0L
+                $mt = 0L; $mcr = 0L; $minp = 0L; $mout = 0L; $mcw = 0L; $mtr = 0
                 if ($null -ne $mp.Value.PSObject.Properties['tokens']) { $mt = [long]$mp.Value.tokens }
                 if ($null -ne $mp.Value.PSObject.Properties['input']) { $minp = [long]$mp.Value.input }
                 if ($null -ne $mp.Value.PSObject.Properties['output']) { $mout = [long]$mp.Value.output }
                 if ($null -ne $mp.Value.PSObject.Properties['cache_read']) { $mcr = [long]$mp.Value.cache_read }
                 if ($null -ne $mp.Value.PSObject.Properties['cache_creation']) { $mcw = [long]$mp.Value.cache_creation }
+                if ($null -ne $mp.Value.PSObject.Properties['token_requests']) { $mtr = [int]$mp.Value.token_requests }
                 $models[$mp.Name] = @{
                     credits = [Math]::Round([double]$mp.Value.credits, 4)
                     cost = [Math]::Round([double]$mp.Value.cost, 4)
@@ -324,16 +332,18 @@ function ConvertFrom-ExistingDays {
                     output = $mout
                     cache_read = $mcr
                     cache_creation = $mcw
+                    token_requests = $mtr
                     sessions = [int]$mp.Value.sessions
                 }
             }
         }
-        $dt = 0L; $dcr = 0L; $dinp = 0L; $dout = 0L; $dcw = 0L
+        $dt = 0L; $dcr = 0L; $dinp = 0L; $dout = 0L; $dcw = 0L; $dtr = 0
         if ($null -ne $v.PSObject.Properties['tokens']) { $dt = [long]$v.tokens }
         if ($null -ne $v.PSObject.Properties['input']) { $dinp = [long]$v.input }
         if ($null -ne $v.PSObject.Properties['output']) { $dout = [long]$v.output }
         if ($null -ne $v.PSObject.Properties['cache_read']) { $dcr = [long]$v.cache_read }
         if ($null -ne $v.PSObject.Properties['cache_creation']) { $dcw = [long]$v.cache_creation }
+        if ($null -ne $v.PSObject.Properties['token_requests']) { $dtr = [int]$v.token_requests }
         $result[$p.Name] = @{
             credits = [Math]::Round([double]$v.credits, 4)
             cost = [Math]::Round([double]$v.cost, 4)
@@ -342,6 +352,7 @@ function ConvertFrom-ExistingDays {
             output = $dout
             cache_read = $dcr
             cache_creation = $dcw
+            token_requests = $dtr
             sessions = [int]$v.sessions
             models = $models
         }
