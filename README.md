@@ -82,4 +82,4 @@
 
 ## 许可证
 
-[MIT](LICENSE)
+[MITNC-1.1](LICENSE)（MIT + No Capture，非 OSI 开源）
