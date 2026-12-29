@@ -808,10 +808,18 @@ function Get-TraeSessionUsageRows {
         $tries = 0
         if ($null -ne $e.tries) { $tries = [int]$e.tries }
         # 刚发出几小时内的消息可能还在生成、消耗会继续涨，每次重查；已结束且积分大于 0 的只查一次
+        # 多模型/视频生成类消息（模型名含逗号，或单条积分很高）的结算会持续数小时甚至更久：7 天内每 20 分钟复查一次
         $needFetch = $false
-        if ([long]$e.fetched_at -le 0) { $needFetch = $true }
-        elseif ([double]$e.credits -le 0) { $needFetch = ($msgAge -lt 10800 -and $tries -lt 20) }
-        else { $needFetch = ($msgAge -lt 14400) }
+        $isMulti = ([string]$e.model).IndexOf(',') -ge 0
+        $isHeavy = ([double]$e.credits -ge 200)
+        if ($isMulti -or $isHeavy) {
+            $needFetch = ($msgAge -lt 604800 -and ($nowEpoch - [long]$e.fetched_at) -ge 1200)
+        }
+        if (-not $needFetch) {
+            if ([long]$e.fetched_at -le 0) { $needFetch = $true }
+            elseif ([double]$e.credits -le 0) { $needFetch = ($msgAge -lt 10800 -and $tries -lt 20) }
+            else { $needFetch = ($msgAge -lt 14400) }
+        }
         # 老缓存里没有 token 明细（extra_info）的消息：近 7 天内补查一次
         $tokFetched = 0
         if ($null -ne $e.tok_fetched) { $tokFetched = [int]$e.tok_fetched }
